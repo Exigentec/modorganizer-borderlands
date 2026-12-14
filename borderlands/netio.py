@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import urllib.error
@@ -45,7 +46,8 @@ def request_json(url: str, data=None, headers: dict | None = None, timeout: floa
             return err.code, json.loads(err.read().decode("utf-8"))
         except (ValueError, OSError):
             return err.code, None
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as err:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, http.client.HTTPException) as err:
+        # HTTPException covers InvalidURL ("URL can't contain control characters"), which is not a ValueError
         raise NetworkError(str(err)) from err
 
 
@@ -81,7 +83,7 @@ def download(url: str, dest: Path, expected_sha256: str = "", progress=None, ope
     except (Cancelled, NetworkError):
         _discard(part)
         raise
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as err:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, http.client.HTTPException) as err:
         _discard(part)
         raise NetworkError(str(err)) from err
     if expected_sha256 and digest.hexdigest() != expected_sha256.lower():

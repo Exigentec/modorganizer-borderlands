@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 
 import sys
@@ -43,7 +44,7 @@ class FakeNexus:
             if isinstance(self.gql, Exception):
                 raise self.gql
             return self.gql_status, self.gql
-        uri = url[len(nexus.MANIFESTS):]
+        uri = urllib.parse.unquote(url[len(nexus.MANIFESTS):])        # the client sends it percent-encoded
         answer = self.manifests.get(uri)
         if isinstance(answer, Exception):
             raise answer
@@ -149,6 +150,34 @@ class NexusLookup(unittest.TestCase):
         c.check(OTHER, 8148, 397)
         self.assertEqual(fake.calls.count(nexus.GRAPHQL), 1)
         self.assertEqual(len(fake.calls), 2)  # one query, one manifest
+
+    def test_file_names_with_spaces_and_other_url_characters_are_encoded_not_crashed_on(self):
+        """"BL3 Save Editor - Portable-328-...zip" made the request fail with "URL can't contain control characters"."""
+        import re
+        names = ["BL3 Save Editor - Portable-328-1-1-3-1672040707.zip", "50% off #1 (v2) [x].zip", "naïve mod.zip"]
+        files = [nfile(i + 1, uri=name) for i, name in enumerate(names)]
+        c, fake = client(files, {name: manifest(EXE) for name in names})
+        self.assertEqual(c.check(EXE, 2953, 328).kind, "clean")
+        urls = [u for u in fake.calls if u != nexus.GRAPHQL]
+        self.assertEqual(len(urls), 3)
+        for url in urls:
+            self.assertIsNone(re.search(r"[\x00-\x20\x7f#?\"<>\\^`{|}]", url[len(nexus.MANIFESTS):]), url)   # nothing a URL path cannot hold
+        self.assertIn("BL3%20Save%20Editor%20-%20Portable-328-1-1-3-1672040707.zip", urls[0])
+        self.assertTrue(urls[1].endswith("50%25%20off%20%231%20%28v2%29%20%5Bx%5D.zip"))
+
+    def test_a_leading_slash_in_the_name_does_not_double_the_slash(self):
+        self.assertEqual(nexus.manifest_path("/a b.zip"), "a%20b.zip")
+        self.assertEqual(nexus.manifest_path("dir/a b.zip"), "dir/a%20b.zip")
+
+    def test_files_without_a_listing_ask_instead_of_failing(self):
+        c, _ = client([nfile(1, uri="Old Mod-1-0-1570000000.zip")], {})            # Nexus has no listing for old uploads
+        v = c.check(EXE, 2953, 328)
+        self.assertEqual(v.kind, "unavailable")
+        self.assertIn("no file listing", v.reason)                                 # says why, instead of "could not read"
+
+    def test_a_listing_that_failed_for_another_reason_keeps_the_generic_message(self):
+        c, _ = client([nfile(1, uri="a.zip")], {"a.zip": netio.NetworkError("reset")})
+        self.assertIn("Could not read the file listings", c.check(EXE, 2953, 328).reason)
 
     def test_only_ids_are_sent(self):
         c, fake = client([nfile(1)], {"u1": manifest(EXE)})

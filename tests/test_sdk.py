@@ -555,6 +555,22 @@ class Download(Tmp):
         self.assertIn("redirected", str(ctx.exception))
         self.assertEqual(list(self.root.glob("a*")), [])
 
+    def test_a_malformed_request_is_a_network_error_not_a_crash(self):
+        """http.client raises InvalidURL ("URL can't contain control characters") after connecting; it is not a ValueError."""
+        import http.client
+        import unittest.mock as mock
+
+        def opener(request, timeout=None):
+            raise http.client.InvalidURL("URL can't contain control characters. '/a b' (found at least ' ')")
+
+        with self.assertRaises(netio.NetworkError) as ctx:
+            netio.download("https://x/a b", self.root / "a", opener=opener)
+        self.assertIn("control characters", str(ctx.exception))
+        self.assertEqual(list(self.root.glob("a*")), [])
+        with mock.patch("urllib.request.urlopen", side_effect=http.client.InvalidURL("bad")):
+            with self.assertRaises(netio.NetworkError):
+                netio.request_json("https://x/a b")
+
     def test_connection_errors_become_network_errors(self):
         def opener(request, timeout=None):
             raise urllib.error.URLError("no route")

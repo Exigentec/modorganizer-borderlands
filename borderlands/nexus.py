@@ -14,6 +14,7 @@ needing the downloaded archive.
 
 from __future__ import annotations
 
+import urllib.parse
 from dataclasses import dataclass, field
 
 from . import netio
@@ -27,6 +28,12 @@ IN_PROGRESS = frozenset({"NOT_SCANNED", "QUEUED", "WAITING_REPORT", "PARTIAL"})
 # REPORT_ERROR and any status Nexus adds later all mean "do not run".
 
 MAX_FILES = 40  # manifests fetched per mod
+
+
+def manifest_path(uri: str) -> str:
+    """A file's ``uri`` as a URL path: it is the archive's file name, so it may hold spaces and other characters
+    a URL cannot ("BL3 Save Editor - Portable-328-1-1-3-1672040707.zip" made the request fail before it was sent)."""
+    return urllib.parse.quote(str(uri).lstrip("/"), safe="/")
 
 
 @dataclass(frozen=True)
@@ -46,6 +53,7 @@ class _ModInfo:
     files: list[dict] = field(default_factory=list)
     hashes: dict[int, set[str]] = field(default_factory=dict)  # fileId -> sha256 set
     manifest_failures: int = 0
+    manifest_missing: int = 0  # of those, how many were "no listing" (HTTP 404)
 
 
 def _query(game_id: int, mod_id: int) -> str:
@@ -102,13 +110,15 @@ class NexusClient:
                     info.manifest_failures += 1
                     continue
                 try:
-                    code, manifest = self._fetch(MANIFESTS + uri)
+                    code, manifest = self._fetch(MANIFESTS + manifest_path(uri))
                 except netio.NetworkError:
                     info.manifest_failures += 1
                     continue
                 hashes = _manifest_hashes(manifest) if code == 200 else None
                 if hashes is None:
                     info.manifest_failures += 1
+                    if code == 404:
+                        info.manifest_missing += 1  # Nexus has no listing for this file (older uploads have none)
                 else:
                     info.hashes[f["fileId"]] = hashes
         self._mods[key] = info
@@ -129,6 +139,9 @@ class NexusClient:
         matches = [f for f in info.files if wanted in info.hashes.get(f.get("fileId"), ())]
         if not matches:
             if info.manifest_failures:
+                if info.manifest_missing == info.manifest_failures:
+                    return Verdict("unavailable", "Nexus Mods has no file listing for this mod's files (older uploads "
+                                                  "have none), so this program cannot be matched against them.")
                 return Verdict("unavailable", "Could not read the file listings from Nexus Mods.")
             return Verdict("mismatch", "This program does not match any file published for this mod on Nexus Mods.")
 
