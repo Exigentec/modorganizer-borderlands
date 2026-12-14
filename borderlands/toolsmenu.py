@@ -113,14 +113,14 @@ class BorderlandsTools(mobase.IPluginTool):
             ),
             mobase.PluginSetting(
                 SDK_SUPPORT_SETTING,
-                "Manage the Borderlands 4 SDK (set-up, files, notifications, its menu entries). Turn off to leave "
+                "Manage the Borderlands 3/4 SDK (set-up, files, notifications, its menu entries). Turn off to leave "
                 "the SDK alone; the usvfs upgrade and revert handling does not depend on it. Takes effect after "
                 "a restart.",
                 True,
             ),
             mobase.PluginSetting(
                 SDK_UPDATE_SETTING,
-                "Check for a newer Borderlands 4 SDK release at startup (one request to GitHub) and offer to update.",
+                "Check for a newer Borderlands SDK release at startup (one request to GitHub) and offer to update.",
                 True,
             ),
             *(mobase.PluginSetting(t.setting, t.description, True) for t in tweaks.TWEAKS),

@@ -4,6 +4,7 @@ The SDK lives in two places: the whole archive in the "SDK Mod Support" mod, and
 ``OakGame/Binaries/`` also as real files in the game folder.
 """
 
+import dataclasses
 import hashlib
 import io
 import threading
@@ -69,7 +70,8 @@ def zip_bytes(files: dict[str, bytes]) -> bytes:
 class Hub:
     """A fake GitHub: the releases it offers, and what was asked of it."""
 
-    def __init__(self):
+    def __init__(self, repo="bl-sdk/oak2-mod-manager", asset_name="oak2-sdk.zip"):
+        self.repo, self.asset_name = repo, asset_name
         self.latest = "v0.3"
         self.zips = {"v0.3": zip_bytes(V1), "v0.4": zip_bytes(V2)}
         self.digest_published = True
@@ -79,11 +81,12 @@ class Hub:
 
     def payload(self, tag):
         data = self.zips[tag]
-        asset = {"name": "oak2-sdk.zip", "size": len(data), "browser_download_url": REPO_URL.format(tag)}
+        asset = {"name": self.asset_name, "size": len(data),
+                 "browser_download_url": f"https://github.com/{self.repo}/releases/download/{tag}/{self.asset_name}"}
         if self.digest_published:
             asset["digest"] = "sha256:" + sha(data)
         return {"tag_name": tag, "draft": False, "prerelease": False,
-                "html_url": f"https://github.com/bl-sdk/oak2-mod-manager/releases/tag/{tag}", "assets": [asset]}
+                "html_url": f"https://github.com/{self.repo}/releases/tag/{tag}", "assets": [asset]}
 
     def fetch(self, url, data=None, headers=None, timeout=8.0):
         self.fetches.append(url)
@@ -430,6 +433,81 @@ class SettingUp(Base):
             mgr.enable()
         self.assertIn("dsound.dll", self.said("warning")[-1])
         self.assertIn("locked", self.said("warning")[-1])
+
+
+class Borderlands3(Base):
+    """Borderlands 3 uses the same SDK family (bl-sdk/oak-mod-manager, asset bl3-sdk.zip) in the same way."""
+
+    BL3_FILES = {
+        "OakGame/Binaries/Win64/dsound.dll": b"loader-bl3",
+        "OakGame/Binaries/Win64/Plugins/python314.dll": b"python-bl3",
+        "OakGame/Binaries/Win64/Plugins/unrealsdk.toml": b"[unrealsdk]",
+        "sdk_mods/__main__.py": b"main-bl3",
+        "sdk_mods/mods_base.sdkmod": b"base-bl3",
+        "sdk_mods/bl3_mod_menu/__init__.py": b"menu",
+        "sdk_mods/keybinds/__init__.py": b"keybinds",
+        "sdk_mods/settings/.gitignore": b"*",
+    }
+
+    def setUp(self):
+        super().setUp()
+        (self.game_dir / "OakGame/Binaries/Win64/Borderlands4.exe").unlink()
+        (self.game_dir / "OakGame/Binaries/Win64/Borderlands3.exe").write_bytes(b"the game")
+        self.hub = Hub("bl-sdk/oak-mod-manager", "bl3-sdk.zip")
+        self.hub.zips = {"v1.11": zip_bytes(self.BL3_FILES)}
+        self.hub.latest = "v1.11"
+        self.org = fakes.FakeOrganizer()
+        self.org.base_path = str(self.root / "instance")
+        self.org.mods_path = str(self.mods_dir)
+        self.game = BorderlandsGame(BORDERLANDS_3)
+        self.game.setGamePath(str(self.game_dir))
+        self.game.init(self.org)
+        self.org.managed = self.game
+
+    def test_the_spec_points_at_the_oak_mod_manager(self):
+        self.assertEqual((BORDERLANDS_3.sdk.repo, BORDERLANDS_3.sdk.asset), ("bl-sdk/oak-mod-manager", "bl3-sdk.zip"))
+        self.assertEqual(BORDERLANDS_3.sdk.mod_name, "SDK Mod Support")
+        self.assertEqual(BORDERLANDS_3.sdk.real_prefixes, ("OakGame/Binaries/",))
+        self.assertIn("sdk_mods", BORDERLANDS_3.mod_dirs)
+        self.assertEqual([r.game_dir for r in BORDERLANDS_3.redirects], ["sdk_mods/settings", "sdk_mods/keybinds"])
+        self.assertEqual({r.mod_name for r in BORDERLANDS_3.redirects}, {"SDK Mod Settings"})
+
+    def test_the_first_enable_installs_it_the_same_way_as_for_borderlands_4(self):
+        mgr = SdkManager(self.org, BORDERLANDS_3, lambda: [], lambda: None, update_check=lambda: False,
+                         on_change=lambda: None, fetch=self.hub.fetch, download=self.hub.download,
+                         game_running=lambda binary: False)
+        self.choose("Download")
+        mgr.enable()
+        self.assertEqual(self.in_mod(self.BL3_FILES), self.BL3_FILES)                       # the whole archive, in the mod
+        self.assertEqual(self.present(self.game_dir, self.BL3_FILES), sorted(real_part(self.BL3_FILES)))
+        self.assertEqual((mgr.state.enabled, mgr.state.tag), (True, "v1.11"))
+        (question,) = self.asked()
+        self.assertIn("Borderlands 3 SDK v1.11", question[2])
+        self.assertIn("github.com/bl-sdk/oak-mod-manager", question[2])
+        self.assertEqual(self.hub.downloads, [("https://github.com/bl-sdk/oak-mod-manager/releases/download/v1.11/bl3-sdk.zip",
+                                               "bl3-sdk.zip")])
+        self.assertEqual(self.hub.fetches, ["https://api.github.com/repos/bl-sdk/oak-mod-manager/releases/latest"])
+        self.assertTrue(mgr.zip_path.name == "bl3-sdk.zip")
+
+    def test_a_running_game_is_named_correctly(self):
+        mgr = SdkManager(self.org, BORDERLANDS_3, lambda: [], lambda: None, update_check=lambda: False,
+                         fetch=self.hub.fetch, download=self.hub.download, game_running=lambda binary: True)
+        self.choose("Download")
+        mgr.enable()
+        self.assertIn("Borderlands 3 is running", self.said("warning")[-1])
+
+    def test_the_sdk_mods_are_recognised_and_both_pinned_mods_are_kept(self):
+        self.assertEqual([p.name for p in self.game._pins()], ["SDK Mod Settings", "SDK Mod Support"])
+        folder = self.add_sdk_mod("Cool BL3 Mod")
+        mgr = SdkManager(self.org, BORDERLANDS_3, lambda: [("Cool BL3 Mod", folder)], lambda: None)
+        self.assertEqual(mgr.sdk_mods(), ["Cool BL3 Mod"])
+
+    def test_the_writes_are_redirected_into_the_one_settings_mod(self):
+        (self.game_dir / "sdk_mods" / "settings").mkdir(parents=True)
+        settings, keybinds = self.game.mappings()
+        self.assertTrue(settings.destination.endswith("settings") and keybinds.destination.endswith("keybinds"))
+        self.assertEqual(Path(settings.source).parents[1], Path(keybinds.source).parents[1])      # one mod
+        self.assertEqual(Path(settings.source).parents[1].name, "SDK Mod Settings")
 
 
 class Disabling(Base):
@@ -1085,7 +1163,7 @@ class PluginWiring(Base):
         self.assertTrue(all(self.diag.hasGuidedFix(k) for k in (0, 1, 2, 3)))
         self.assertEqual(self.diag.name(), "Borderlands SDK Notifications")
         (kind, names), = self.diag.requirements()
-        self.assertEqual(names, {"Borderlands 4"})                             # only games that have an SDK
+        self.assertEqual(names, {"Borderlands 3", "Borderlands 4"})            # only games that have an SDK
         self.assertEqual(self.diag.settings(), [])
 
     def test_active_problems_come_from_the_manager(self):
@@ -1107,7 +1185,7 @@ class PluginWiring(Base):
 
     def test_games_without_an_sdk_have_no_problems_or_manager(self):
         org = fakes.FakeOrganizer()
-        game = BorderlandsGame(BORDERLANDS_3)
+        game = BorderlandsGame(BORDERLANDS_2)
         game.init(org)
         org.managed = game
         plugin = BorderlandsTools()
@@ -1225,7 +1303,7 @@ class PluginWiring(Base):
 
     def test_the_hook_is_a_no_op_for_games_without_an_sdk(self):
         org = fakes.FakeOrganizer()
-        game = BorderlandsGame(BORDERLANDS_3)
+        game = BorderlandsGame(BORDERLANDS_2)
         game.init(org)
         org.managed = game
         BorderlandsTools().init(org)
@@ -1396,7 +1474,7 @@ class MenuEntries(Base):
 
     def test_games_without_an_sdk_get_no_sdk_entries(self):
         org = fakes.FakeOrganizer()
-        game = BorderlandsGame(BORDERLANDS_3)
+        game = BorderlandsGame(BORDERLANDS_2)
         game.init(org)
         org.managed = game
         plugin = BorderlandsTools()
@@ -1412,11 +1490,15 @@ class MenuEntries(Base):
 
 
 class ModFlag(Base):
-    def test_only_borderlands_4_registers_the_flag(self):
+    def test_the_games_with_an_sdk_register_the_flag(self):
         self.assertTrue(any(isinstance(args[1], sdkcontent.SdkModContent) for args in self.org._features.registered))
+        for spec in (BORDERLANDS_3, BORDERLANDS_4):
+            org = fakes.FakeOrganizer()
+            BorderlandsGame(spec).init(org)
+            (feature,) = [args[1] for args in org._features.registered if isinstance(args[1], sdkcontent.SdkModContent)]
+            self.assertEqual([c.name for c in feature.getAllContents()], ["SDK mod", "Pak mod"], spec.game_name)
         org = fakes.FakeOrganizer()
-        game = BorderlandsGame(BORDERLANDS_3)
-        game.init(org)
+        BorderlandsGame(dataclasses.replace(BORDERLANDS_3, sdk=None)).init(org)        # paks only
         (three,) = [args[1] for args in org._features.registered if isinstance(args[1], sdkcontent.SdkModContent)]
         self.assertEqual([c.name for c in three.getAllContents()], ["Pak mod"])      # no SDK, so no SDK flag
         old = fakes.FakeOrganizer()

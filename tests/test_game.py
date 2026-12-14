@@ -7,7 +7,7 @@ fakes.install()
 
 import borderlands  # noqa: E402
 from borderlands.game import BorderlandsGame, BorderlandsModDataChecker  # noqa: E402
-from borderlands.spec import BORDERLANDS_3, BORDERLANDS_4  # noqa: E402
+from borderlands.spec import BORDERLANDS_2, BORDERLANDS_3, BORDERLANDS_4  # noqa: E402
 from tests.fakes import FakeEntry, FakeTree  # noqa: E402
 
 
@@ -192,7 +192,7 @@ class RedirectHooks(unittest.TestCase):
         self.assertEqual(len(self.org.modList().moved_callbacks), 1)
         self.assertEqual(len(self.org.modList().state_callbacks), 1)
         other = fakes.FakeOrganizer()
-        BorderlandsGame(BORDERLANDS_3).init(other)
+        BorderlandsGame(BORDERLANDS_2).init(other)
         self.assertEqual(other.ui_callbacks + other.about_to_run_callbacks + other.finished_callbacks, [])
         self.assertEqual(other.modList().moved_callbacks + other.modList().state_callbacks, [])
 
@@ -250,7 +250,7 @@ class RedirectHooks(unittest.TestCase):
         self.assertEqual((self.target / "a.json").read_text(), "A")
 
     def test_no_mappings_for_games_without_redirects_or_when_inactive(self):
-        bl3 = BorderlandsGame(BORDERLANDS_3)
+        bl3 = BorderlandsGame(BORDERLANDS_2)
         bl3.init(self.org)
         self.org.managed = bl3
         self.assertEqual(bl3.mappings(), [])
@@ -361,7 +361,7 @@ class RedirectHooks(unittest.TestCase):
 
     def test_games_without_redirects_schedule_nothing(self):
         other = fakes.FakeOrganizer()
-        bl3 = BorderlandsGame(BORDERLANDS_3)
+        bl3 = BorderlandsGame(BORDERLANDS_2)
         bl3.init(other)
         other.managed = bl3
         for cb in other.modList().installed_callbacks:

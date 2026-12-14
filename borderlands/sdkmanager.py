@@ -1,4 +1,4 @@
-"""MO2-facing management of the Borderlands 4 SDK: set up, enable/disable, update, repair, auto-heal.
+"""MO2-facing management of the Borderlands SDK (3 and 4): set up, enable/disable, update, repair, auto-heal.
 
 How the SDK is installed (found by testing it in MO2 with the newer usvfs):
 
@@ -366,7 +366,7 @@ class SdkManager:
 
     def _running(self) -> bool:
         if self._game_running(self._spec.binary):
-            self._say("warning", "Borderlands 4 is running. Close the game first: its SDK files are in use "
+            self._say("warning", f"{self._spec.game_name} is running. Close the game first: its SDK files are in use "
                                  "and cannot be changed while it runs.")
             return True
         return False
@@ -429,7 +429,7 @@ class SdkManager:
             self._say("critical", f"Could not find the SDK release: {err}")
             return False
         answer = self._ask(
-            f"Download the Borderlands 4 SDK {release.tag} ({_mb(release.size)}) from github.com/{self._sdk.repo} "
+            f"Download the {self._spec.game_name} SDK {release.tag} ({_mb(release.size)}) from github.com/{self._sdk.repo} "
             "and keep a copy for this plugin to install and check?", ["Download", "Cancel"])
         if answer != "Download":
             return False
@@ -548,7 +548,7 @@ class SdkManager:
             self._say("information", f"The SDK is up to date ({self.state.tag}).")
 
     def _offer_update(self, release: sdk.Release, allow_skip: bool) -> None:
-        body = (f"A new Borderlands 4 SDK is available: {release.tag} (you have {self.state.tag or 'none'}, "
+        body = (f"A new {self._spec.game_name} SDK is available: {release.tag} (you have {self.state.tag or 'none'}, "
                 f"{_mb(release.size)} to download).\n\nUpdating removes the old SDK's files, checking each against "
                 "its hash, then installs the new release.")
         choices = ["Update", "Skip this version", "Not now"] if allow_skip else ["Update", "Not now"]
@@ -636,7 +636,7 @@ class SdkManager:
     def _offer_setup(self) -> None:
         mods = self.sdk_mods()
         answer = self._ask(
-            f"{len(mods)} enabled mod(s) need the Borderlands 4 SDK, which is not set up:\n\n{_listing(mods)}\n\n"
+            f"{len(mods)} enabled mod(s) need the {self._spec.game_name} SDK, which is not set up:\n\n{_listing(mods)}\n\n"
             f"Download it from GitHub and install it? Its mods go into a mod called '{self._sdk.mod_name}' and its "
             "loader into the game's Binaries folder.",
             ["Set up the SDK", "Not now", "Don't ask again"], default=1)

@@ -2,7 +2,8 @@
 
 A plugin that lets [Mod Organizer 2](https://www.modorganizer.org/) (MO2) manage Borderlands games:
 it finds the game, puts mod files where the game expects them, runs mod-shipped tools after checking
-them, and for Borderlands 4 installs and maintains the [unreal SDK](https://github.com/bl-sdk/oak2-mod-manager)
+them, and for Borderlands 3 and 4 installs and maintains the unreal SDK
+([Borderlands 3](https://github.com/bl-sdk/oak-mod-manager), [Borderlands 4](https://github.com/bl-sdk/oak2-mod-manager))
 so SDK mods work through MO2's virtual file system.
 
 Full documentation lives in the **[wiki](https://github.com/Exigentec/modorganizer-borderlands/wiki)**.
@@ -14,7 +15,7 @@ Developed and tested against **MO2 2.5.2** (Python 3.12, PyQt6) on Windows 11, S
 | Game | Steam ID | Placement of mod files | SDK / usvfs handling | Status |
 |---|---|---|---|---|
 | Borderlands 4 | 1285190 | `.pak/.utoc/.ucas`, `.sdkmod`, Python packages, `Tools/` | yes | **play-tested** |
-| Borderlands 3 | 397540 | `.pak/.utoc/.ucas` into `~mods` (setting), `Tools/` | no | implemented, unit-tested only |
+| Borderlands 3 | 397540 | `.pak/.utoc/.ucas` into `~mods` (setting), `.sdkmod`, Python packages, `Tools/` | yes | SDK flows tested against the real release; not play-tested |
 | Borderlands 2 | 49520 | `.upk`, `Tools/` | no | implemented, unit-tested only |
 | Borderlands The Pre-Sequel | 261640 | `.upk`, `Tools/` | no | implemented, unit-tested only |
 | Borderlands GOTY Enhanced | 729040 | `.upk`, `Tools/` | no | implemented, unit-tested only |
@@ -34,7 +35,7 @@ Details and removal: [Installation](https://github.com/Exigentec/modorganizer-bo
 
 - **Install mods as usual.** Loose paks, `.sdkmod` files and wrapped folders are placed for you; if the
   install dialog shows a wrapper folder, pick it with **Set as <game> directory**.
-- **Borderlands 4 SDK:** on first start with SDK mods enabled the plugin offers to set the SDK up. Manage it
+- **SDK (Borderlands 3 and 4):** on first start with SDK mods enabled the plugin offers to set the SDK up. Manage it
   under **Tools > Borderlands SDK**.
 - **usvfs:** if MO2's usvfs is too old for SDK mods the plugin offers to upgrade it (with a backup) and to
   restart MO2. Manage it under **Tools > Borderlands usvfs**.
@@ -51,7 +52,7 @@ Details and removal: [Installation](https://github.com/Exigentec/modorganizer-bo
   - Loose and wrapped paks, `.sdkmod` files, Python packages, `.upk` files and `Tools/` programs
   - Refuses rather than guesses when a layout is ambiguous
   - Reads `metadata.json`; optional hiding of README/INSTALL-style files
-- Borderlands 4 SDK ([details](https://github.com/Exigentec/modorganizer-borderlands/wiki/OAK2-SDK-Support))
+- Borderlands 3 and 4 SDK ([details](https://github.com/Exigentec/modorganizer-borderlands/wiki/OAK2-SDK-Support))
   - Set up, verify, auto-heal, update, switch off and on (hash-checked, from the project's GitHub releases)
   - Pinned `SDK Mod Support` mod (lowest priority) and `SDK Mod Settings` mod (highest priority)
   - Notifications, Content-column icons for SDK and pak mods
@@ -66,7 +67,7 @@ Details and removal: [Installation](https://github.com/Exigentec/modorganizer-bo
 
 | Plugin | Setting | Default | Purpose |
 |---|---|---|---|
-| Borderlands Tools | `sdk_support` | on | all Borderlands 4 SDK functions |
+| Borderlands Tools | `sdk_support` | on | all Borderlands 3/4 SDK functions |
 | Borderlands Tools | `sdk_update_check` | on | look for a newer SDK release at start-up |
 | Borderlands Tools | `virustotal_api_key` | empty | your own free VirusTotal key |
 | Borderlands Tools | `tool_support_phaseloot` | on | PhaseLoot tweak |

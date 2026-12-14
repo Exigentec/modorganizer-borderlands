@@ -28,8 +28,10 @@ class MoveTarget(unittest.TestCase):
     def test_bl3_pak_uses_setting(self):
         self.assertEqual(layout.move_target(BORDERLANDS_3, "x.pak", False, "~mods"), "OakGame/Content/Paks/~mods/")
 
-    def test_bl3_has_no_sdkmod_rule(self):
-        self.assertIsNone(layout.move_target(BORDERLANDS_3, "x.sdkmod", False, ""))
+    def test_only_the_games_with_an_sdk_have_an_sdkmod_rule(self):
+        self.assertEqual(layout.move_target(BORDERLANDS_3, "x.sdkmod", False, ""), "sdk_mods/")
+        self.assertEqual(layout.move_target(BORDERLANDS_4, "x.sdkmod", False, ""), "sdk_mods/")
+        self.assertIsNone(layout.move_target(BORDERLANDS_2, "x.sdkmod", False, ""))
 
     def test_directories_are_never_moved(self):
         self.assertIsNone(layout.move_target(BORDERLANDS_4, "thing.pak", True, ""))
@@ -83,7 +85,8 @@ class Check(unittest.TestCase):
         self.assertIs(layout.check(BORDERLANDS_4, []), Verdict.INVALID)
 
     def test_game_folders_do_not_leak_between_games(self):
-        self.assertIs(layout.check(BORDERLANDS_3, [("sdk_mods", True)]), Verdict.INVALID)
+        self.assertIs(layout.check(BORDERLANDS_2, [("sdk_mods", True)]), Verdict.INVALID)
+        self.assertIs(layout.check(BORDERLANDS_3, [("sdk_mods", True)]), Verdict.VALID)       # the Oak SDK's folder
         self.assertIs(layout.check(BORDERLANDS_2, [("OakGame", True)]), Verdict.INVALID)
 
 

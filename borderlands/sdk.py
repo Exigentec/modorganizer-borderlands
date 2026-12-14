@@ -1,4 +1,4 @@
-"""The unreal SDK that most Borderlands 4 mods need: release lookup, a cached copy of the release
+"""The unreal SDK that most Borderlands 3 and 4 mods need: release lookup, a cached copy of the release
 archive, and checking/placing/removing its files.  Pure file handling, no MO2 or Qt.
 
 Nothing about the SDK's layout is hard-coded.  The manifest (every file, its size and SHA-256) is

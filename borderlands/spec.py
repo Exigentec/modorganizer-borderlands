@@ -221,12 +221,20 @@ BORDERLANDS_3 = GameSpec(
         "Saved/Config/WindowsNoEditor/GameUserSettings.ini",
         "Saved/Config/WindowsNoEditor/Input.ini",
     ),
-    mod_dirs=frozenset({"oakgame", "engine", TOOLS_DIR}),
-    move_rules=(MoveRule(_PAK_SUFFIXES, "OakGame/Content/Paks/{pak_subdir}"),),
+    mod_dirs=frozenset({"oakgame", "engine", "sdk_mods", TOOLS_DIR}),
+    move_rules=(
+        MoveRule(_PAK_SUFFIXES, "OakGame/Content/Paks/{pak_subdir}"),
+        # pyunrealsdk mods, as for Borderlands 4 (the Oak mod manager uses the same sdk_mods layout).
+        MoveRule((".sdkmod",), "sdk_mods/"),
+    ),
     # Unreal convention; not verified against this install (it has no mod paks).
     default_pak_subdir="~mods",
-    description="Adds support for Borderlands 3 (Steam).",
-    nested_rules=(PAK_NESTED, TOOL_NESTED),
+    description="Adds support for Borderlands 3 (Steam), including pyunrealsdk .sdkmod mods.",
+    redirects=(SDK_MOD_SETTINGS, SDK_KEYBINDS),
+    nested_rules=(PAK_NESTED, *SDK_NESTED, TOOL_NESTED),
+    # The same SDK family as Borderlands 4's, in its own repository and release asset (the repository also
+    # publishes wl-sdk.zip for Wonderlands, which is not a game this plugin manages).
+    sdk=SdkSpec("bl-sdk/oak-mod-manager", "bl3-sdk.zip"),
 )
 
 BORDERLANDS_4 = GameSpec(

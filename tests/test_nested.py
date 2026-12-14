@@ -385,9 +385,15 @@ class SdkLayouts(Flow):
         verdict, _ = self.install(chosen_of(E("My Mod v1.2", True, [E("__init__.py")])))
         self.assertEqual(verdict, INVALID)
 
-    def test_bl3_has_no_sdk_rules(self):
-        verdict, _ = self.install(chosen_of(E("Pkg", True, [E("__init__.py")])), BORDERLANDS_3)
+    def test_games_without_an_sdk_have_no_sdk_rules(self):
+        verdict, _ = self.install(chosen_of(E("Pkg", True, [E("__init__.py")])), BORDERLANDS_2)
         self.assertEqual(verdict, INVALID)
+
+    def test_bl3_places_sdk_mods_like_bl4(self):
+        verdict, files = self.install(chosen_of(E("Pkg", True, [E("__init__.py")]),
+                                                E("Nested", True, [E("thing.sdkmod")])), BORDERLANDS_3)
+        self.assertEqual(verdict, VALID)
+        self.assertEqual(files, ["sdk_mods/Pkg/__init__.py", "sdk_mods/thing.sdkmod"])
 
 
 class RefusesToGuess(Flow):
