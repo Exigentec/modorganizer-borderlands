@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -73,6 +74,7 @@ def sha256_of(path: Path, chunk: int = 1 << 20) -> str:
 class NexusLink:
     mod_id: int
     game_name: str  # Nexus domain, e.g. "borderlands4"
+    archive: str = ""  # the download the mod was installed from (MO2's ``installationFile``), a name or a path
 
 
 def read_nexus_link(mod_path: Path) -> NexusLink | None:
@@ -86,4 +88,64 @@ def read_nexus_link(mod_path: Path) -> NexusLink | None:
     game = re.search(r"(?m)^gameName=(.*?)\s*$", text)
     if not mod_id or int(mod_id.group(1)) <= 0 or not repo or repo.group(1).casefold() != "nexus" or not game:
         return None
-    return NexusLink(int(mod_id.group(1)), game.group(1).casefold())
+    archive = re.search(r"(?m)^installationFile=(.*?)\s*$", text)
+    return NexusLink(int(mod_id.group(1)), game.group(1).casefold(), archive.group(1).strip('"') if archive else "")
+
+
+def find_archive(link: NexusLink, downloads: Path | str | None) -> Path | None:
+    """The zip a Nexus mod was installed from, if it is still on disk.
+
+    ``installationFile`` is a bare name for downloads made through MO2 (looked up in its downloads folder) and a
+    full path for archives installed from elsewhere. Only ``.zip`` is read: no other format can be opened here
+    without extra software, and a program is never run from the archive, only compared against it.
+    """
+    if not link.archive:
+        return None
+    given = Path(link.archive)
+    candidates = [given] if given.is_absolute() else ([Path(downloads) / given.name] if downloads else [])
+    for path in candidates:
+        if path.suffix.casefold() == ".zip" and path.is_file():
+            return path
+    return None
+
+
+def md5_of(path: Path, chunk: int = 1 << 20) -> str:
+    """MD5 of a file: the key Nexus Mods indexes its archives by (an identifier, not a security check)."""
+    digest = hashlib.md5()
+    with open(path, "rb") as handle:
+        while block := handle.read(chunk):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+MAX_ARCHIVE_PROGRAMS = 2000
+MAX_PROGRAM_BYTES = 1 << 30      # one program inside an archive
+MAX_PROGRAM_TOTAL = 4 << 30      # all programs inside an archive
+
+
+def archive_program_hashes(path: Path, chunk: int = 1 << 20) -> set[str]:
+    """SHA-256 of every ``.exe`` inside a zip, read as a stream and never extracted to disk.
+
+    Raises ``OSError`` or ``zipfile.BadZipFile`` when the archive cannot be read, so the caller can fall back to
+    asking the user. Entries that are oversized or beyond the limits are skipped rather than hashed, which at
+    worst leaves the program unmatched.
+    """
+    hashes: set[str] = set()
+    total = 0
+    with zipfile.ZipFile(path) as archive:
+        infos = [i for i in archive.infolist() if not i.is_dir() and i.filename.casefold().endswith(".exe")]
+        for info in infos[:MAX_ARCHIVE_PROGRAMS]:
+            if info.file_size > MAX_PROGRAM_BYTES or total + info.file_size > MAX_PROGRAM_TOTAL:
+                continue
+            total += info.file_size
+            digest = hashlib.sha256()
+            read = 0
+            with archive.open(info) as member:
+                while block := member.read(chunk):
+                    read += len(block)
+                    if read > MAX_PROGRAM_BYTES:  # the header lied about the size
+                        break
+                    digest.update(block)
+                else:
+                    hashes.add(digest.hexdigest())
+    return hashes

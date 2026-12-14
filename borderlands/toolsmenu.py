@@ -40,7 +40,8 @@ def _on_by_default(value) -> bool:
 
 def _nexus_text(v) -> str:
     text = v.kind + (f" - {v.reason}" if v.reason else "")
-    return text + (f" (file '{v.file_name}' {v.file_version})" if v.file_name else "")
+    text += f" (file '{v.file_name}' {v.file_version})" if v.file_name else ""
+    return text + (f" [identified by the {v.via}]" if v.via else "")
 
 
 def _vt_text(r) -> str:
@@ -431,7 +432,9 @@ class BorderlandsTools(mobase.IPluginTool):
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             if linked:
-                nexus = self._nexus.check(sha256, spec.nexus_id, link.mod_id)
+                archive = self._archive_for(link)
+                self._log("  installed from archive: " + (str(archive) if archive else "not found in the downloads folder"))
+                nexus = self._nexus.check(sha256, spec.nexus_id, link.mod_id, archive)
             else:
                 client = self._vt_client()
                 vt = client.lookup(sha256) if client else None
@@ -470,6 +473,14 @@ class BorderlandsTools(mobase.IPluginTool):
                 store.approve(sha256, tool.mod, tool.rel)
                 self._log("  remembered this exact file as approved")
         self._start(tool, spec)
+
+    def _archive_for(self, link: tools.NexusLink) -> Path | None:
+        """The zip this mod was installed from, if MO2's downloads folder still has it."""
+        try:
+            return tools.find_archive(link, self._organizer.downloadsPath())
+        except Exception as err:  # the lookup is only a fallback; never let it stop the check itself
+            self._log(f"  could not look for the downloaded archive: {err}")
+            return None
 
     def _tweak_for(self, tool: tools.Tool) -> tweaks.ToolTweak | None:
         """The enabled tweak for this program, if any (logging why not)."""

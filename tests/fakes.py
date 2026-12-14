@@ -584,6 +584,7 @@ class FakeOrganizer:
         self.managed = None
         self.base_path = "does-not-exist"  # instance dir holding ModOrganizer.ini
         self.mods_path = "does-not-exist"
+        self.downloads_path = "does-not-exist"
         self.created: list[str] = []
         self.refreshed: list[bool] = []
         self.on_disk_after_refresh: list[str] = []   # mods MO2 finds on disk when it refreshes
@@ -629,6 +630,9 @@ class FakeOrganizer:
 
     def modsPath(self):
         return self.mods_path
+
+    def downloadsPath(self):
+        return self.downloads_path
 
     def createMod(self, guessed):
         if self.create_returns_none:

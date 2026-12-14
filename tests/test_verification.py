@@ -1,7 +1,9 @@
 """Nexus lookup, VirusTotal classification, trust policy and tool discovery."""
 
+import hashlib
 import tempfile
 import unittest
+import zipfile
 import urllib.parse
 from pathlib import Path
 
@@ -184,6 +186,196 @@ class NexusLookup(unittest.TestCase):
         c.check(EXE, 8148, 397)
         self.assertTrue(all(u.startswith(("https://api.nexusmods.com/", "https://mod-file-manifests.nexusmods.com/"))
                             for u in fake.calls))
+
+
+PROGRAM = b"MZ the program bytes"
+PROGRAM_SHA = hashlib.sha256(PROGRAM).hexdigest()
+OLD_URI = "BL3 Save Editor - Portable-328-1-1-3-1672040707.zip"
+
+
+class FakeNexusWithHashes(FakeNexus):
+    """Also answers the ``fileHash(md5)`` query: ``by_md5`` maps an archive's MD5 to the entries it returns."""
+
+    def __init__(self, gql, manifests, by_md5):
+        super().__init__(gql, manifests)
+        self.by_md5, self.hash_queries = by_md5, []
+
+    def __call__(self, url, data=None, headers=None, timeout=8.0):
+        query = (data or {}).get("query", "")
+        if url == nexus.GRAPHQL and "fileHash(" in query:
+            md5 = query.split('md5:"', 1)[1].split('"', 1)[0]
+            self.hash_queries.append(md5)
+            self.calls.append(url)
+            answer = self.by_md5.get(md5, [])
+            if isinstance(answer, Exception):
+                raise answer
+            return self.gql_status, {"data": {"fileHash": answer}}
+        return super().__call__(url, data, headers, timeout)
+
+
+def published(file_id=1013, mod_id=328, game_id=2953, scan="VERIFIED", category="MAIN"):
+    """What ``fileHash`` returns for an archive Nexus knows."""
+    return [{"fileName": OLD_URI, "gameId": game_id, "modFileId": file_id,
+             "modFile": {"fileId": file_id, "modId": mod_id, "name": "BL3 Save Editor - Portable", "version": "1.1.3",
+                         "category": category, "scannedV2": scan, "uri": OLD_URI}}]
+
+
+class ArchiveFallback(unittest.TestCase):
+    """Old uploads have no listing; the archive the mod was installed from stands in for it."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+
+    def archive(self, members=None, name="mod.zip"):
+        path = self.dir / name
+        with zipfile.ZipFile(path, "w") as z:
+            for member, data in (members or {"Tools/App.exe": PROGRAM, "readme.txt": b"hi"}).items():
+                z.writestr(member, data)
+        return path
+
+    def run_check(self, archive, answer=None, sha=PROGRAM_SHA, files=None, status="published"):
+        md5 = tools.md5_of(archive) if archive else ""
+        fake = FakeNexusWithHashes(graphql(files if files is not None else [nfile(1013, uri=OLD_URI)], status),
+                                   {}, {md5: published() if answer is None else answer})
+        return NexusClient(fake).check(sha, 2953, 328, archive), fake
+
+    def test_an_old_upload_is_clean_when_the_archive_is_a_published_file_containing_the_program(self):
+        v, fake = self.run_check(self.archive())
+        self.assertEqual((v.kind, v.file_name, v.file_version, v.via), ("clean", "BL3 Save Editor - Portable", "1.1.3", "downloaded archive"))
+        self.assertEqual(len(fake.hash_queries), 1)
+
+    def test_only_the_archives_md5_is_sent(self):
+        path = self.archive()
+        v, fake = self.run_check(path)
+        self.assertEqual(fake.hash_queries, [hashlib.md5(path.read_bytes()).hexdigest()])
+        self.assertTrue(all(u.startswith(("https://api.nexusmods.com/", "https://mod-file-manifests.nexusmods.com/")) for u in fake.calls))
+
+    def test_a_program_that_differs_from_the_one_in_the_archive_is_a_mismatch(self):
+        v, _ = self.run_check(self.archive(), sha=hashlib.sha256(b"edited").hexdigest())
+        self.assertEqual(v.kind, "mismatch")
+        self.assertIn("changed after it was downloaded", v.reason)
+
+    def test_an_archive_nexus_does_not_know_asks(self):
+        v, _ = self.run_check(self.archive(), answer=[])
+        self.assertEqual(v.kind, "unavailable")
+        self.assertIn("not a file Nexus Mods published", v.reason)
+
+    def test_an_archive_that_belongs_to_another_mod_or_game_does_not_count(self):
+        for answer in (published(mod_id=999), published(game_id=1234)):
+            v, _ = self.run_check(self.archive(), answer=answer)
+            self.assertEqual(v.kind, "unavailable", answer)
+
+    def test_the_scan_status_of_the_archive_decides(self):
+        for scan, kind in (("VERIFIED", "clean"), ("QUEUED", "in_progress"), ("QUARANTINED", "refuse")):
+            v, _ = self.run_check(self.archive(), answer=published(scan=scan))
+            self.assertEqual(v.kind, kind, scan)
+
+    def test_a_removed_file_is_refused(self):
+        v, _ = self.run_check(self.archive(), answer=published(category="REMOVED"))
+        self.assertEqual(v.kind, "refuse")
+
+    def test_a_missing_archive_still_asks(self):
+        c, fake = client([nfile(1013, uri=OLD_URI)], {})
+        v = NexusClient(fake).check(PROGRAM_SHA, 2953, 328, None)
+        self.assertEqual(v.kind, "unavailable")
+        self.assertIn("not in the downloads folder", v.reason)
+
+    def test_a_listing_match_does_not_touch_the_archive(self):
+        path = self.archive()
+        fake = FakeNexusWithHashes(graphql([nfile(1, uri="u1")]), {"u1": manifest(PROGRAM_SHA)}, {})
+        v = NexusClient(fake).check(PROGRAM_SHA, 2953, 328, path)
+        self.assertEqual((v.kind, v.via), ("clean", "file listing"))
+        self.assertEqual(fake.hash_queries, [])
+
+    def test_a_program_in_no_listing_is_still_a_mismatch_when_every_listing_was_read(self):
+        fake = FakeNexusWithHashes(graphql([nfile(1, uri="u1")]), {"u1": manifest(EXE)}, {})
+        v = NexusClient(fake).check(PROGRAM_SHA, 2953, 328, self.archive())
+        self.assertEqual(v.kind, "mismatch")
+        self.assertEqual(fake.hash_queries, [])
+
+    def test_network_failures_ask(self):
+        v, _ = self.run_check(self.archive(), answer=netio.NetworkError("down"))
+        self.assertEqual(v.kind, "unavailable")
+        self.assertIn("Could not reach Nexus Mods", v.reason)
+
+    def test_an_unreadable_archive_asks(self):
+        bad = self.dir / "bad.zip"
+        bad.write_bytes(b"not a zip")
+        v, _ = self.run_check(bad)
+        self.assertEqual(v.kind, "unavailable")
+        self.assertIn("Could not read the programs inside", v.reason)
+
+    def test_a_mod_that_is_not_published_is_refused_before_the_archive_is_read(self):
+        v, fake = self.run_check(self.archive(), status="hidden")
+        self.assertEqual(v.kind, "refuse")
+        self.assertEqual(fake.hash_queries, [])
+
+    def test_the_program_is_found_whatever_its_path_in_the_archive(self):
+        v, _ = self.run_check(self.archive({"Deep/Er/Folder/App.EXE": PROGRAM}))
+        self.assertEqual(v.kind, "clean")
+
+
+class ArchiveFiles(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+
+    def test_the_install_file_is_read_from_meta_ini(self):
+        for line, expected in (("installationFile=BL3 Save Editor - Portable-328.zip", "BL3 Save Editor - Portable-328.zip"),
+                               ('installationFile="C:/dl/a b.zip"', "C:/dl/a b.zip"), ("installationFile=", ""), ("", "")):
+            (self.dir / "meta.ini").write_text(f"[General]\ngameName=borderlands3\nmodid=5\nrepository=Nexus\n{line}\n", encoding="utf-8")
+            self.assertEqual(tools.read_nexus_link(self.dir).archive, expected, line)
+
+    def test_a_bare_name_is_looked_up_in_the_downloads_folder_and_a_path_is_used_as_is(self):
+        downloads = self.dir / "downloads"
+        elsewhere = self.dir / "elsewhere"
+        downloads.mkdir()
+        elsewhere.mkdir()
+        (downloads / "a b.zip").write_bytes(b"x")
+        (elsewhere / "c.zip").write_bytes(b"x")
+        self.assertEqual(tools.find_archive(tools.NexusLink(1, "g", "a b.zip"), downloads), downloads / "a b.zip")
+        self.assertEqual(tools.find_archive(tools.NexusLink(1, "g", str(elsewhere / "c.zip")), downloads), elsewhere / "c.zip")
+
+    def test_nothing_is_found_for_missing_files_other_formats_or_no_name(self):
+        (self.dir / "a.7z").write_bytes(b"x")
+        for archive in ("", "missing.zip", "a.7z"):
+            self.assertIsNone(tools.find_archive(tools.NexusLink(1, "g", archive), self.dir), archive)
+        self.assertIsNone(tools.find_archive(tools.NexusLink(1, "g", "a.zip"), None))
+
+    def test_a_name_with_folders_cannot_escape_the_downloads_folder(self):
+        (self.dir / "secret.zip").write_bytes(b"x")
+        downloads = self.dir / "downloads"
+        downloads.mkdir()
+        self.assertIsNone(tools.find_archive(tools.NexusLink(1, "g", "../secret.zip"), downloads))
+
+    def test_programs_inside_a_zip_are_hashed_without_extracting(self):
+        path = self.dir / "z.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("a/One.exe", b"one")
+            z.writestr("two.EXE", b"two")
+            z.writestr("notes.txt", b"three")
+            z.writestr("dir.exe/", b"")
+        self.assertEqual(tools.archive_program_hashes(path),
+                         {hashlib.sha256(b"one").hexdigest(), hashlib.sha256(b"two").hexdigest()})
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["z.zip"])
+
+    def test_programs_over_the_size_limit_are_skipped(self):
+        path = self.dir / "z.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("big.exe", b"x" * 100)
+            z.writestr("small.exe", b"y")
+        old = tools.MAX_PROGRAM_BYTES
+        tools.MAX_PROGRAM_BYTES = 10
+        self.addCleanup(setattr, tools, "MAX_PROGRAM_BYTES", old)
+        self.assertEqual(tools.archive_program_hashes(path), {hashlib.sha256(b"y").hexdigest()})
+
+    def test_md5(self):
+        path = self.dir / "f.bin"
+        path.write_bytes(b"abc")
+        self.assertEqual(tools.md5_of(path), "900150983cd24fb0d6963f7d28e17f72")
 
 
 def vt_payload(flags):

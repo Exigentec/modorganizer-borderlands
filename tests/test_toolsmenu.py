@@ -23,10 +23,11 @@ LINKED_META = "[General]\ngameName=borderlands4\nmodid=397\nrepository=Nexus\n"
 
 class StubNexus:
     def __init__(self, verdict):
-        self.verdict, self.calls = verdict, []
+        self.verdict, self.calls, self.archives = verdict, [], []
 
-    def check(self, sha256, game_id, mod_id):
+    def check(self, sha256, game_id, mod_id, archive=None):
         self.calls.append((sha256, game_id, mod_id))
+        self.archives.append(archive)
         return self.verdict
 
 
@@ -121,6 +122,24 @@ class RunningATool(Base):
         self.assertEqual(fakes.CURSOR, ["set", "restore"])
         self.assertEqual([d[0] for d in fakes.DIALOGS], ["choose"])
         self.assertTrue(any("started Tools/PhaseLoot/PhaseLoot.exe" in m for _, m in fakes.LOG))
+
+    def test_the_archive_the_mod_was_installed_from_is_handed_to_the_check(self):
+        downloads = self.root / "downloads"
+        downloads.mkdir()
+        (downloads / "PhaseLoot-1.zip").write_bytes(b"zip")
+        self.org.downloads_path = str(downloads)
+        (self.mods / "PhaseLoot" / "meta.ini").write_text(LINKED_META + "installationFile=PhaseLoot-1.zip\n")
+        self.plugin.display()
+        self.assertEqual(self.nexus.archives, [downloads / "PhaseLoot-1.zip"])
+        self.assertTrue(any("installed from archive:" in m and "PhaseLoot-1.zip" in m for _, m in fakes.LOG))
+
+    def test_no_archive_is_passed_when_it_is_gone_or_the_downloads_folder_cannot_be_read(self):
+        (self.mods / "PhaseLoot" / "meta.ini").write_text(LINKED_META + "installationFile=gone.zip\n")
+        self.plugin.display()
+        self.org.downloadsPath = mock.Mock(side_effect=RuntimeError("no"))
+        self.plugin.display()
+        self.assertEqual(self.nexus.archives, [None, None])
+        self.assertEqual(len(self.started()), 2)       # the failed lookup never stopped the check
 
     def test_the_log_shows_the_rule_chain_and_each_ruling(self):
         self.plugin.display()
