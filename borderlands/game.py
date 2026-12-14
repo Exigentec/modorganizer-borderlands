@@ -179,10 +179,11 @@ class BorderlandsGame(mobase.IPluginGame, mobase.IPluginFileMapper):
         self._checker = BorderlandsModDataChecker(self._spec, self._pak_subdir)
         organizer.gameFeatures().registerFeature(self, self._checker, 0, True)
         has_paks = any(".pak" in rule.suffixes for rule in self._spec.move_rules)
-        if self._spec.sdk or has_paks:
-            # marks mods that hold SDK mods and/or pak files in the mod list's Content column
-            self._sdk_content = sdkcontent.SdkModContent(sdk=bool(self._spec.sdk),
-                                                         pak_suffixes=PAK_SUFFIXES if has_paks else ())
+        if self._spec.sdk or has_paks or self._spec.hotfix:
+            # marks mods that hold SDK mods, pak files and/or hotfix files in the mod list's Content column
+            self._sdk_content = sdkcontent.SdkModContent(
+                sdk=bool(self._spec.sdk), pak_suffixes=PAK_SUFFIXES if has_paks else (),
+                hotfix_dir=self._spec.hotfix.needs_dir if self._spec.hotfix else "")
             organizer.gameFeatures().registerFeature(self, self._sdk_content, 0, True)
         organizer.modList().onModInstalled(self._on_mod_installed)
         if self._pins():

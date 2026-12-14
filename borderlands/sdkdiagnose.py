@@ -30,7 +30,7 @@ class SdkDiagnose(mobase.IPluginDiagnose):
         return "Borderlands MO2 plugin contributors"
 
     def description(self) -> str:
-        return "Warns when SDK mods are installed but the SDK is missing or off, when its files differ, and when an update exists."
+        return "Warns when SDK mods (or hotfix mods) are installed but the SDK (or hotfix loader) is missing or off, when its files differ, and when an update exists."
 
     def version(self) -> mobase.VersionInfo:
         return mobase.VersionInfo("0.1.0")
@@ -48,26 +48,40 @@ class SdkDiagnose(mobase.IPluginDiagnose):
         except Exception:
             pass
 
+    HOTFIX_KEYS = 100  # the hotfix loader's problems are numbered from here, the SDK's from 0
+
+    def _managers(self) -> list[tuple[int, object]]:
+        """``(key offset, manager)`` for the SDK and the hotfix loader of the managed game."""
+        found = [(0, self._tools.sdk_manager())]
+        hotfix = getattr(self._tools, "hotfix_manager", None)
+        if hotfix is not None:
+            found.append((self.HOTFIX_KEYS, hotfix()))
+        return [(offset, mgr) for offset, mgr in found if mgr is not None]
+
+    def _for(self, key: int):
+        offset = self.HOTFIX_KEYS if key >= self.HOTFIX_KEYS else 0
+        mgr = next((m for o, m in self._managers() if o == offset), None)
+        return mgr, key - offset
+
     def activeProblems(self) -> list[int]:
         try:
-            mgr = self._tools.sdk_manager()
-            return mgr.problems() if mgr is not None else []
+            return [offset + k for offset, mgr in self._managers() for k in mgr.problems()]
         except Exception as err:
             qWarning(f"Borderlands: could not work out the SDK notifications: {err}")
             return []
 
     def shortDescription(self, key: int) -> str:
-        mgr = self._tools.sdk_manager()
-        return mgr.short_description(key) if mgr is not None else ""
+        mgr, k = self._for(key)
+        return mgr.short_description(k) if mgr is not None else ""
 
     def fullDescription(self, key: int) -> str:
-        mgr = self._tools.sdk_manager()
-        return mgr.full_description(key) if mgr is not None else ""
+        mgr, k = self._for(key)
+        return mgr.full_description(k) if mgr is not None else ""
 
     def hasGuidedFix(self, key: int) -> bool:
         return True
 
     def startGuidedFix(self, key: int) -> None:
-        mgr = self._tools.sdk_manager()
+        mgr, k = self._for(key)
         if mgr is not None:
-            mgr.fix(key)
+            mgr.fix(k)

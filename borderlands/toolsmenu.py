@@ -16,7 +16,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtGui import QAction, QIcon
 from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
-from . import peinfo, sdkcontent, tools, trust, tweaks, ui, virustotal
+from . import hotfixorder, peinfo, sdkcontent, tools, trust, tweaks, ui, virustotal
 from .nexus import NexusClient
 from .sdkmanager import SdkManager
 from .usvfsmanager import UsvfsManager
@@ -26,6 +26,7 @@ KEY_SETTING = "virustotal_api_key"
 DISMISS_SETTING = "virustotal_prompt_dismissed"
 SDK_UPDATE_SETTING = "sdk_update_check"
 SDK_SUPPORT_SETTING = "sdk_support"
+LOAD_ORDER_SETTING = "hotfix_load_order"
 TITLE = "Borderlands tools"
 
 
@@ -57,6 +58,7 @@ class BorderlandsTools(mobase.IPluginTool):
         super().__init__()
         self._organizer: mobase.IOrganizer
         self._sdk_mgr: SdkManager | None = None
+        self._hotfix_mgr: SdkManager | None = None
         self.diagnose = None  # the SDK notifications plugin, set by createPlugins
         self._make_usvfs = self._default_usvfs  # replaced in tests
         self._parent = None
@@ -79,6 +81,7 @@ class BorderlandsTools(mobase.IPluginTool):
         mod_list.onModInstalled(self._on_mod_installed)
         mod_list.onModStateChanged(lambda states: self._notify_later())
         mod_list.onModRemoved(lambda name: self._notify_later())
+        mod_list.onModMoved(lambda *_args: self._sync_order_later())
         return True
 
     def name(self) -> str:
@@ -123,6 +126,13 @@ class BorderlandsTools(mobase.IPluginTool):
                 SDK_UPDATE_SETTING,
                 "Check for a newer Borderlands SDK release at startup (one request to GitHub) and offer to update.",
                 True,
+            ),
+            mobase.PluginSetting(
+                LOAD_ORDER_SETTING,
+                "Borderlands 3: load hotfix mods in Mod Organizer's mod order (lowest priority first, so higher ones "
+                "win). Off: OpenHotfixLoader loads them in file name order. Writes one small file into the hotfix "
+                "folder of the game before each launch.",
+                False,
             ),
             *(mobase.PluginSetting(t.setting, t.description, True) for t in tweaks.TWEAKS),
         ]
@@ -185,10 +195,60 @@ class BorderlandsTools(mobase.IPluginTool):
                                        sdk_active=lambda: _on_by_default(self._setting(SDK_SUPPORT_SETTING)))
         return self._sdk_mgr
 
+    def _hotfix_manager(self) -> SdkManager | None:
+        """The hotfix loader's manager for the managed game, or None if that game has none."""
+        spec = self._spec()
+        if spec is None or spec.hotfix is None:
+            return None
+        if self._hotfix_mgr is None or self._hotfix_mgr._spec is not spec:
+            def update_check() -> bool:
+                value = self._setting(SDK_UPDATE_SETTING)
+                return value is None or _truthy(value)
+
+            def set_up_sdk() -> None:
+                sdk_mgr = self._sdk_manager()
+                if sdk_mgr is not None:
+                    sdk_mgr.enable()
+
+            self._hotfix_mgr = SdkManager(self._organizer, spec, self._active_mods, lambda: self._parent,
+                                          component=spec.hotfix, update_check=update_check, on_change=self._notify,
+                                          sdk_active=lambda: _on_by_default(self._setting(SDK_SUPPORT_SETTING)),
+                                          loader_setup=set_up_sdk, after_change=self._sync_load_order)
+        return self._hotfix_mgr
+
+    def _managers(self) -> list[SdkManager]:
+        """The SDK's manager, then the hotfix loader's, for the games that have them."""
+        return [m for m in (self._sdk_manager(), self._hotfix_manager()) if m is not None]
+
     def _default_usvfs(self) -> UsvfsManager:
         return UsvfsManager(self._organizer, lambda: self._parent, on_change=self._notify)
 
-    sdk_manager = _sdk_manager  # the notifications plugin reads the manager through this name
+    sdk_manager = _sdk_manager  # the notifications plugin reads the managers through these names
+    hotfix_manager = _hotfix_manager
+
+    # -- hotfix mods in MO2's mod order (opt-in) -------------------------------------
+
+    def _sync_load_order(self) -> None:
+        """Write (or remove) the file that makes OpenHotfixLoader follow MO2's mod order; never raises."""
+        try:
+            mgr = self._hotfix_manager()
+            if mgr is None:
+                return
+            rel_dir = mgr._sdk.needs_dir
+            want = (_truthy(self._setting(LOAD_ORDER_SETTING)) and mgr.active and bool(mgr.state.enabled)
+                    and mgr.state.configured)
+            if not want:
+                if hotfixorder.remove(mgr.game_dir, rel_dir):
+                    self._log("removed the hotfix load order file from the game folder")
+                return
+            names = hotfixorder.hotfix_files(self._active_mods(), rel_dir)
+            if hotfixorder.write(mgr.game_dir, rel_dir, names):
+                self._log(f"wrote the hotfix load order file ({len(names)} file(s), in MO2's mod order)")
+        except Exception as err:
+            qWarning(f"Borderlands: could not write the hotfix load order file: {err}")
+
+    def _sync_order_later(self) -> None:
+        QTimer.singleShot(0, self._sync_load_order)
 
     # -- notifications -------------------------------------------------------------
 
@@ -203,40 +263,39 @@ class BorderlandsTools(mobase.IPluginTool):
     # -- launches: the real SDK files must be right the moment a program starts -------
 
     def _on_about_to_run(self, app_path, *_rest) -> bool:
-        try:
-            mgr = self._sdk_manager()
-            if mgr is not None:
+        for mgr in self._managers():
+            try:
                 mgr.before_launch(app_path)
-        except Exception as err:
-            qWarning(f"Borderlands: could not check the SDK before a launch: {err}")
+            except Exception as err:
+                qWarning(f"Borderlands: could not check the {mgr._label} before a launch: {err}")
+        self._sync_load_order()  # after the heals: the loader's files and the mods' order are both right at launch
         return True  # never block a launch
 
     def _on_finished_run(self, app_path, _exit_code=0) -> None:
-        try:
-            mgr = self._sdk_manager()
-            if mgr is not None:
+        for mgr in self._managers():
+            try:
                 mgr.after_run(app_path)
-        except Exception as err:
-            qWarning(f"Borderlands: could not check the SDK after a launch: {err}")
+            except Exception as err:
+                qWarning(f"Borderlands: could not check the {mgr._label} after a launch: {err}")
 
     def _on_profile_changed(self) -> None:
-        try:
-            mgr = self._sdk_manager()
-            if mgr is not None:
+        for mgr in self._managers():
+            try:
                 mgr.on_profile_changed()
-        except Exception as err:
-            qWarning(f"Borderlands: could not check the SDK after the profile changed: {err}")
+            except Exception as err:
+                qWarning(f"Borderlands: could not check the {mgr._label} after the profile changed: {err}")
+        self._sync_load_order()
 
     def _on_mod_installed(self, mod) -> None:
         name, path = mod.name(), Path(mod.absolutePath())  # read now: the object may not outlive the callback
 
         def after() -> None:  # after the game plugin has placed the mod's files
-            try:
-                mgr = self._sdk_manager()
-                if mgr is not None:
+            for mgr in self._managers():
+                try:
                     mgr.on_mod_installed(name, path)
-            except Exception as err:
-                qWarning(f"Borderlands: could not check '{name}' for SDK mods: {err}")
+                except Exception as err:
+                    qWarning(f"Borderlands: could not check '{name}' for {mgr._mods_label}: {err}")
+            self._sync_load_order()
             self._notify()
 
         QTimer.singleShot(0, after)
@@ -270,6 +329,13 @@ class BorderlandsTools(mobase.IPluginTool):
                 mgr.startup()
         except Exception as err:  # never let the SDK check break MO2's startup
             qWarning(f"Borderlands: could not check the SDK at startup: {err}")
+        try:
+            hotfix = self._hotfix_manager()
+            if hotfix is not None and not getattr(mgr and mgr.usvfs, "restarting", False):
+                hotfix.startup()
+            self._sync_load_order()
+        except Exception as err:
+            qWarning(f"Borderlands: could not check the hotfix loader at startup: {err}")
         try:
             if mgr is not None and mgr.active and not getattr(mgr.usvfs, "restarting", False):
                 marker = Path(self._organizer.basePath()) / "plugin_state" / "borderlands" / "ui_state.json"
@@ -324,8 +390,7 @@ class BorderlandsTools(mobase.IPluginTool):
             if self._spec() is None:
                 return
             found = tools.discover(self._active_mods())
-            mgr = self._sdk_manager()
-            sdk_entries = mgr.menu_entries() if mgr is not None else []
+            sdk_entries = [entry for mgr in self._managers() for entry in mgr.menu_entries()]
             if not found and not sdk_entries:
                 return
             labels = peinfo.entry_names([(peinfo.display_name(t.real), t.mod) for t in found])

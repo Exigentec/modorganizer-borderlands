@@ -48,9 +48,10 @@ class NoRelease(Exception):
 
 @dataclass(frozen=True)
 class Entry:
-    rel: str      # path inside the archive and below the game folder, always with "/"
+    rel: str      # path below the game folder, always with "/"
     size: int
     sha256: str
+    member: str = ""  # the entry's name inside the archive when that differs from ``rel`` (see ``read_manifest``)
 
 
 Manifest = dict[str, Entry]
@@ -74,8 +75,12 @@ def _check_name(name: str) -> str:
     return name
 
 
-def read_manifest(zip_path: Path | str, protected: Iterable[str] = ()) -> Manifest:
-    """Every file in the archive with its size and SHA-256; raises :class:`UnsafeArchive`."""
+def read_manifest(zip_path: Path | str, protected: Iterable[str] = (), prefix: str = "") -> Manifest:
+    """Every file in the archive with its size and SHA-256; raises :class:`UnsafeArchive`.
+
+    ``prefix`` is a game-relative folder (ending in "/") that every entry goes under, for archives laid out
+    from their own root.
+    """
     protected_keys = {p.replace("\\", "/").casefold() for p in protected}
     entries: Manifest = {}
     seen: set[str] = set()
@@ -86,7 +91,8 @@ def read_manifest(zip_path: Path | str, protected: Iterable[str] = ()) -> Manife
             if len(infos) > MAX_FILES:
                 raise UnsafeArchive(f"it contains {len(infos)} files, more than the {MAX_FILES} allowed")
             for info in infos:
-                rel = _check_name(info.filename)
+                member = _check_name(info.filename)
+                rel = prefix + member
                 key = rel.casefold()
                 if key in seen:
                     raise UnsafeArchive(f"two entries differ only in case: {rel}")
@@ -100,7 +106,7 @@ def read_manifest(zip_path: Path | str, protected: Iterable[str] = ()) -> Manife
                 with archive.open(info) as handle:
                     while block := handle.read(CHUNK):
                         digest.update(block)
-                entries[rel] = Entry(rel, info.file_size, digest.hexdigest())
+                entries[rel] = Entry(rel, info.file_size, digest.hexdigest(), member if prefix else "")
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError, EOFError) as err:
         raise UnsafeArchive(f"it is not a usable zip file ({err})") from err
     if not entries:
@@ -201,7 +207,7 @@ def extract(zip_path: Path | str, manifest: Manifest, game_dir: Path, rels: Iter
                 if root not in target.resolve().parents:
                     raise OSError("it would land outside the game folder")
                 digest = hashlib.sha256()
-                with archive.open(rel) as source, open(temp, "wb") as out:
+                with archive.open(entry.member or rel) as source, open(temp, "wb") as out:
                     while block := source.read(CHUNK):
                         digest.update(block)
                         out.write(block)
@@ -393,6 +399,20 @@ def sdk_mod_names(sdk_mods_dir: Path, base: frozenset[str] = frozenset()) -> lis
         return []
     return sorted(c.name for c in children
                   if c.name.casefold() not in base and _is_sdk_mod_entry(c.name, c.is_dir()))
+
+
+def mod_has_files_in(mod_dir: Path, rel_dir: str) -> bool:
+    """Whether a mod folder holds a file directly inside the game-relative folder ``rel_dir`` (names matched
+    ignoring case, as Windows does)."""
+    folder = Path(mod_dir)
+    try:
+        for part in rel_dir.strip("/").split("/"):
+            folder = next((c for c in folder.iterdir() if c.is_dir() and c.name.casefold() == part.casefold()), None)
+            if folder is None:
+                return False
+        return any(c.is_file() for c in folder.iterdir())
+    except OSError:
+        return False
 
 
 def mod_has_sdk_mods(mod_dir: Path, base: frozenset[str] = frozenset()) -> bool:

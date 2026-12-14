@@ -4,7 +4,8 @@ A plugin that lets [Mod Organizer 2](https://www.modorganizer.org/) (MO2) manage
 it finds the game, puts mod files where the game expects them, runs mod-shipped tools after checking
 them, and for Borderlands 3 and 4 installs and maintains the unreal SDK
 ([Borderlands 3](https://github.com/bl-sdk/oak-mod-manager), [Borderlands 4](https://github.com/bl-sdk/oak2-mod-manager))
-so SDK mods work through MO2's virtual file system.
+so SDK mods work through MO2's virtual file system. Borderlands 3 also gets hotfix mods, through
+[OpenHotfixLoader](https://github.com/apple1417/OpenHotfixLoader).
 
 Full documentation lives in the **[wiki](https://github.com/Exigentec/modorganizer-borderlands/wiki)**.
 
@@ -15,7 +16,7 @@ Developed and tested against **MO2 2.5.2** (Python 3.12, PyQt6) on Windows 11, S
 | Game | Steam ID | Placement of mod files | SDK / usvfs handling | Status |
 |---|---|---|---|---|
 | Borderlands 4 | 1285190 | `.pak/.utoc/.ucas`, `.sdkmod`, Python packages, `Tools/` | yes | **play-tested** |
-| Borderlands 3 | 397540 | `.pak/.utoc/.ucas` into `~mods` (setting), `.sdkmod`, Python packages, `Tools/` | yes | SDK loads in game through MO2 (mod menu lists SDK mods); wider play-testing pending |
+| Borderlands 3 | 397540 | `.pak/.utoc/.ucas` into `~mods` (setting), `.sdkmod`, Python packages, hotfix files, `Tools/` | yes | SDK loads in game through MO2 (mod menu lists SDK mods); wider play-testing pending |
 | Borderlands 2 | 49520 | `.upk`, `Tools/` | no | implemented, unit-tested only |
 | Borderlands The Pre-Sequel | 261640 | `.upk`, `Tools/` | no | implemented, unit-tested only |
 | Borderlands GOTY Enhanced | 729040 | `.upk`, `Tools/` | no | implemented, unit-tested only |
@@ -37,6 +38,8 @@ Details and removal: [Installation](https://github.com/Exigentec/modorganizer-bo
   install dialog shows a wrapper folder, pick it with **Set as <game> directory**.
 - **SDK (Borderlands 3 and 4):** on first start with SDK mods enabled the plugin offers to set the SDK up. Manage it
   under **Tools > Borderlands SDK**.
+- **Hotfix mods (Borderlands 3):** `.bl3hotfix` and `.url` files are placed in `ohl-mods`. With hotfix mods enabled the
+  plugin offers to set up OpenHotfixLoader (under **Tools > Borderlands hotfix loader**); it needs the SDK's plugin loader.
 - **usvfs:** if MO2's usvfs is too old for SDK mods the plugin offers to upgrade it (with a backup) and to
   restart MO2. Manage it under **Tools > Borderlands usvfs**.
 - **Mod programs:** programs shipped under `Tools/` appear as **Tools > Borderlands: <name>**.
@@ -59,6 +62,9 @@ Details and removal: [Installation](https://github.com/Exigentec/modorganizer-bo
   - `sdk_mods/settings` and `sdk_mods/keybinds` writes land in `SDK Mod Settings`, not Overwrite
 - usvfs swap-out ([details](https://github.com/Exigentec/modorganizer-borderlands/wiki/usvfs-Swapout))
   - Version check at start-up, pinned upgrade to 0.5.7.2 with a backup, revert, restart helper
+- Hotfix mods, Borderlands 3 ([details](https://github.com/Exigentec/modorganizer-borderlands/wiki/Hotfix-Mods))
+  - `.bl3hotfix` / `.url` placement, hash-pinned OpenHotfixLoader set-up, update and switch off and on
+  - Optional load order from MO2's mod order
 - Tools ([details](https://github.com/Exigentec/modorganizer-borderlands/wiki/Tools-and-Trust))
   - One Tools-menu entry per mod program, checked against Nexus Mods or VirusTotal before it runs
   - Opt-in per-tool tweaks (PhaseLoot)
@@ -69,6 +75,7 @@ Details and removal: [Installation](https://github.com/Exigentec/modorganizer-bo
 |---|---|---|---|
 | Borderlands Tools | `sdk_support` | on | all Borderlands 3/4 SDK functions |
 | Borderlands Tools | `sdk_update_check` | on | look for a newer SDK release at start-up |
+| Borderlands Tools | `hotfix_load_order` | off | load hotfix mods in MO2's mod order (Borderlands 3) |
 | Borderlands Tools | `virustotal_api_key` | empty | your own free VirusTotal key |
 | Borderlands Tools | `tool_support_phaseloot` | on | PhaseLoot tweak |
 | each game plugin | `pak_subdir` | `~mods` (BL3), empty (BL4) | folder under `Paks` for loose paks |
@@ -80,6 +87,7 @@ Details and removal: [Installation](https://github.com/Exigentec/modorganizer-bo
 [Installation](https://github.com/Exigentec/modorganizer-borderlands/wiki/Installation) ·
 [Mod placement](https://github.com/Exigentec/modorganizer-borderlands/wiki/Mod-Placement) ·
 [OAK2 SDK support](https://github.com/Exigentec/modorganizer-borderlands/wiki/OAK2-SDK-Support) ·
+[Hotfix mods](https://github.com/Exigentec/modorganizer-borderlands/wiki/Hotfix-Mods) ·
 [usvfs swap-out](https://github.com/Exigentec/modorganizer-borderlands/wiki/usvfs-Swapout) ·
 [Potential issues](https://github.com/Exigentec/modorganizer-borderlands/wiki/Potential-Issues) ·
 [FAQ](https://github.com/Exigentec/modorganizer-borderlands/wiki/FAQ)

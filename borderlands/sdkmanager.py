@@ -93,12 +93,20 @@ class HealResult:
 
 
 class SdkManager:
-    def __init__(self, organizer, spec: GameSpec, active_mods, parent, *, update_check=lambda: True,
+    def __init__(self, organizer, spec: GameSpec, active_mods, parent, *, component: sdk.SdkSpec | None = None, update_check=lambda: True,
                  on_change=lambda: None, fetch=netio.request_json, download=netio.download,
-                 run_async=None, game_running=sdk.game_running, usvfs_manager=None, sdk_active=lambda: True):
+                 run_async=None, game_running=sdk.game_running, usvfs_manager=None, sdk_active=lambda: True,
+                 loader_setup=None, after_change=lambda: None):
         self._organizer = organizer
         self._spec = spec
-        self._sdk = spec.sdk
+        self._sdk = component or spec.sdk
+        self._label = self._sdk.label                    # "SDK" or "hotfix loader"
+        self._mods_label = self._sdk.mods_label          # "SDK mods" or "hotfix mods"
+        self._an = ("an " if self._label[0].lower() in "aeiou" or self._label.isupper() else "a ") + self._label  # "an SDK"
+        self._mod_noun = ("an " if self._an.startswith("an ") else "a ") + self._mods_label.removesuffix("s")  # "an SDK mod"
+        self._title = TITLE if self._sdk.label == "SDK" else f"Borderlands {self._sdk.label}"
+        self._loader_setup = loader_setup                # callable: set the plugin loader up (the SDK), or None
+        self._after_change = after_change                # callable: the component's files changed (load order, ...)
         self._active_mods = active_mods      # callable -> [(name, Path)], lowest priority first
         self._parent = parent                # callable -> the main window, or None
         self._update_check = update_check    # callable -> bool, the "check for updates" setting
@@ -121,7 +129,7 @@ class SdkManager:
 
     @property
     def directory(self) -> Path:
-        return Path(self._organizer.basePath()) / "plugin_state" / "borderlands" / "sdk"
+        return Path(self._organizer.basePath()) / "plugin_state" / "borderlands" / self._sdk.state_dir
 
     @property
     def zip_path(self) -> Path:
@@ -132,8 +140,19 @@ class SdkManager:
         return Path(self._organizer.managedGame().dataDirectory().absolutePath())
 
     @property
+    def has_mod(self) -> bool:
+        """Whether the archive also goes into a mod of its own (the SDK's does; every file of the loader is real)."""
+        return bool(self._sdk.mod_name)
+
+    @property
     def mod_dir(self) -> Path:
-        return Path(self._organizer.modsPath()) / self._sdk.mod_name
+        return Path(self._organizer.modsPath()) / (self._sdk.mod_name or "(no mod)")
+
+    @property
+    def loader_present(self) -> bool:
+        """Whether a plugin loader is in the game folder (always true for a component that needs none)."""
+        files = self._sdk.loader_files
+        return not files or any(sdk.path_of(self.game_dir, rel).is_file() for rel in files)
 
     def _log(self, message: str) -> None:
         qInfo(f"Borderlands: {message}")
@@ -147,18 +166,22 @@ class SdkManager:
         except OSError:
             self._manifest = self._manifest_key = None
             self._manifest_error = ""
-            sdkcontent.set_base(frozenset())
+            self._set_base(frozenset())
             return None
         key = (stat.st_size, stat.st_mtime_ns)
         if key != self._manifest_key:
             self._manifest_key = key
             try:
-                self._manifest = sdk.read_manifest(self.zip_path, protected=[self._spec.binary])
+                self._manifest = sdk.read_manifest(self.zip_path, protected=[self._spec.binary], prefix=self._sdk.dest)
                 self._manifest_error = ""
             except sdk.UnsafeArchive as err:
                 self._manifest, self._manifest_error = None, str(err)
-            sdkcontent.set_base(sdk.base_names(self._manifest) if self._manifest else frozenset())
+            self._set_base(sdk.base_names(self._manifest) if self._manifest else frozenset())
         return self._manifest
+
+    def _set_base(self, names) -> None:
+        if not self._sdk.needs_dir:  # only the SDK itself has "base" mods
+            sdkcontent.set_base(names)
 
     def real_part(self, manifest: sdk.Manifest) -> sdk.Manifest:
         """The files that must also be real files in the game folder."""
@@ -172,9 +195,9 @@ class SdkManager:
         manifest = self.manifest()
         if manifest and self.state.configured:
             self.health = Health(
-                sdk.verify(manifest, self.mod_dir, self._hasher),
+                sdk.verify(manifest, self.mod_dir, self._hasher) if self.has_mod else sdk.Report(),
                 sdk.verify(self.real_part(manifest), self.game_dir, self._hasher),
-                bool(self.state.enabled), self._sdk.mod_name,
+                bool(self.state.enabled), self._sdk.mod_name or self._label,
             )
         else:
             self.health = None
@@ -193,7 +216,7 @@ class SdkManager:
             return None
         result = HealResult()
 
-        mod_report = sdk.verify(manifest, self.mod_dir, self._hasher)
+        mod_report = sdk.verify(manifest, self.mod_dir, self._hasher) if self.has_mod else sdk.Report()
         wanted = mod_report.missing + mod_report.modified
         if wanted:
             self.mod_dir.mkdir(parents=True, exist_ok=True)
@@ -219,6 +242,8 @@ class SdkManager:
                 result.kept_modified_real = purged.kept_modified
         if result.written_mod:
             self._refresh_mo2()
+        if result.changed:
+            self._after_change()
         return result
 
     def _auto_heal(self, when: str) -> None:
@@ -227,7 +252,7 @@ class SdkManager:
             result = self.heal()
             self.refresh()
         except Exception as err:
-            qWarning(f"Borderlands: could not check the SDK's files {when}: {err}")
+            qWarning(f"Borderlands: could not check the {self._label}'s files {when}: {err}")
             return
         if result is None:
             return
@@ -236,18 +261,18 @@ class SdkManager:
                     if when.startswith("before") else "")
             self._log(f"restored {len(result.written_mod)} file(s) in '{self._sdk.mod_name}' {when}{note}")
         if result.written_real:
-            self._log(f"restored {len(result.written_real)} SDK file(s) in the game folder {when}")
+            self._log(f"restored {len(result.written_real)} {self._label} file(s) in the game folder {when}")
         if result.removed_real:
-            self._log(f"removed {len(result.removed_real)} SDK file(s) from the game folder {when}: the SDK is switched off")
+            self._log(f"removed {len(result.removed_real)} {self._label} file(s) from the game folder {when}: the {self._label} is switched off")
         if result.skipped_running:
-            self._log(f"the game is running, so its SDK files were left as they are {when}")
+            self._log(f"the game is running, so its {self._label} files were left as they are {when}")
         if result.failed:
-            qWarning(f"Borderlands: {len(result.failed)} SDK file(s) could not be put right {when}: " +
+            qWarning(f"Borderlands: {len(result.failed)} {self._label} file(s) could not be put right {when}: " +
                      "; ".join(f"{rel} ({why})" for rel, why in result.failed[:MAX_LISTED]))
 
     def _refresh_mo2(self) -> None:
         """Ask MO2 to look at the SDK mod again (once, after whatever is running has finished)."""
-        if self._refresh_scheduled:
+        if self._refresh_scheduled or not self.has_mod:
             return
         self._refresh_scheduled = True
 
@@ -282,11 +307,16 @@ class SdkManager:
 
     # -- what the notification needs -------------------------------------------------------
 
+    def _needs(self, path: Path) -> bool:
+        """Whether the mod at ``path`` holds something this component loads."""
+        if self._sdk.needs_dir:
+            return sdk.mod_has_files_in(path, self._sdk.needs_dir)
+        return sdk.mod_has_sdk_mods(path, sdkcontent.SdkModContent.base)
+
     def sdk_mods(self) -> list[str]:
-        """Names of the enabled mods that contain SDK mods (the SDK's own mod does not count)."""
-        base = sdkcontent.SdkModContent.base
+        """Names of the enabled mods that this component loads (the SDK's own mod does not count)."""
         return [name for name, path in self._active_mods()
-                if name != self._sdk.mod_name and sdk.mod_has_sdk_mods(path, base)]
+                if name != self._sdk.mod_name and self._needs(path)]
 
     def update_available(self) -> bool:
         return (self.state.configured and self.release is not None
@@ -314,13 +344,14 @@ class SdkManager:
 
     def short_description(self, key: int) -> str:
         if key == PROBLEM_NOT_ACTIVE:
-            return "SDK mods are installed, but the SDK is " + ("switched off" if self.state.configured else "not set up")
+            return (f"{self._mods_label[0].upper() + self._mods_label[1:]} are installed, but the {self._label} is "
+                    + ("switched off" if self.state.configured else "not set up"))
         if key == PROBLEM_FILES:
-            return "Some SDK files are missing or have been changed"
+            return f"Some {self._label} files are missing or have been changed"
         if key == PROBLEM_USVFS:
             problem = self._usvfs_problem()
             return problem[0] if problem else "usvfs"
-        return f"SDK update available ({self.release.tag if self.release else '?'})"
+        return f"{self._label[0].upper() + self._label[1:]} update available ({self.release.tag if self.release else '?'})"
 
     def full_description(self, key: int) -> str:
         if key == PROBLEM_NOT_ACTIVE:
@@ -328,15 +359,15 @@ class SdkManager:
             listing = "<br>".join(f"&bull; {m}" for m in mods[:MAX_LISTED]) + (
                 f"<br>... and {len(mods) - MAX_LISTED} more" if len(mods) > MAX_LISTED else "")
             state = "switched off" if self.state.configured else "not set up"
-            return (f"These enabled mods are SDK mods:<br><br>{listing}<br><br>"
-                    f"The SDK is {state}, so they will not load in the game. Use the fix to "
+            return (f"These enabled mods are {self._mods_label}:<br><br>{listing}<br><br>"
+                    f"The {self._label} is {state}, so they will not load in the game. Use the fix to "
                     f"{'enable' if self.state.configured else 'download and install'} it, or use the Tools menu "
-                    "(<i>Borderlands SDK</i>) at any time. Disable the SDK again to play the game stock.")
+                    f"(<i>{self._title}</i>) at any time. Disable the {self._label} again to play the game stock.")
         if key == PROBLEM_FILES:
             issues = self.health.issues() if self.health else []
             lines = [f"&bull; {issue}" for issue in issues[:MAX_LISTED]]
             extra = len(issues) - len(lines)
-            return (f"The SDK ({self.state.tag}) is {'enabled' if self.state.enabled else 'switched off'}, but its files "
+            return (f"The {self._label} ({self.state.tag}) is {'enabled' if self.state.enabled else 'switched off'}, but its files "
                     "are not as they should be:<br><br>" + "<br>".join(lines) +
                     (f"<br>... and {extra} more" if extra > 0 else "") +
                     "<br><br>The plugin puts these right before each launch; if they are still listed, something "
@@ -345,7 +376,7 @@ class SdkManager:
             problem = self._usvfs_problem()
             return problem[1] if problem else ""
         release = self.release
-        return (f"SDK {release.tag} is available (you have {self.state.tag}).<br><br>The update removes the old "
+        return (f"The {self._label} {release.tag} is available (you have {self.state.tag}).<br><br>The update removes the old "
                 "files, checking each against its hash, then installs the new release.") if release else ""
 
     def fix(self, key: int) -> None:
@@ -359,14 +390,14 @@ class SdkManager:
     # -- dialogs ---------------------------------------------------------------------------
 
     def _say(self, kind: str, text: str) -> None:
-        ui.say(self._parent(), kind, TITLE, text)
+        ui.say(self._parent(), kind, self._title, text)
 
     def _ask(self, text: str, buttons: list[str], default: int = 0) -> str:
-        return ui.ask(self._parent(), TITLE, text, buttons, default)
+        return ui.ask(self._parent(), self._title, text, buttons, default)
 
     def _running(self) -> bool:
         if self._game_running(self._spec.binary):
-            self._say("warning", f"{self._spec.game_name} is running. Close the game first: its SDK files are in use "
+            self._say("warning", f"{self._spec.game_name} is running. Close the game first: its {self._label} files are in use "
                                  "and cannot be changed while it runs.")
             return True
         return False
@@ -375,8 +406,8 @@ class SdkManager:
         try:
             work()
         except Exception as err:  # a dialog action must never take MO2 down with it
-            qWarning(f"Borderlands: SDK {label} failed: {err}")
-            self._say("critical", f"The SDK {label} failed: {err}")
+            qWarning(f"Borderlands: {self._label} {label} failed: {err}")
+            self._say("critical", f"The {self._label} {label} failed: {err}")
             try:
                 self.refresh()
             except Exception:
@@ -389,25 +420,26 @@ class SdkManager:
 
     def _fetch_archive(self, release: sdk.Release, dest: Path) -> bool:
         """Download ``release`` to ``dest`` and check it; False if cancelled or refused (user told)."""
-        progress = ui.Progress(self._parent(), TITLE, f"Downloading the SDK {release.tag} ({_mb(release.size)})...")
+        progress = ui.Progress(self._parent(), self._title, f"Downloading the {self._label} {release.tag} ({_mb(release.size)})...")
+        expected = release.sha256 or dict(self._sdk.pinned).get(release.tag, "")
         try:
-            self._download(release.url, dest, release.sha256, progress.update)
-            sdk.read_manifest(dest, protected=[self._spec.binary])
+            self._download(release.url, dest, expected, progress.update)
+            sdk.read_manifest(dest, protected=[self._spec.binary], prefix=self._sdk.dest)
         except netio.Cancelled:
             return False
         except netio.ChecksumError as err:
             self._say("critical", f"The download was discarded: {err}.")
             return False
         except netio.NetworkError as err:
-            self._say("critical", f"Could not download the SDK: {err}")
+            self._say("critical", f"Could not download the {self._label}: {err}")
             return False
         except sdk.UnsafeArchive as err:
             self._discard(dest)
-            self._say("critical", f"The downloaded SDK archive was refused: {err}.")
+            self._say("critical", f"The downloaded {self._label} archive was refused: {err}.")
             return False
         finally:
             progress.close()
-        if not release.sha256:
+        if not expected:
             self._log(f"GitHub publishes no checksum for {release.tag}, so the download could only be checked "
                       "for being a usable archive")
         return True
@@ -426,10 +458,10 @@ class SdkManager:
         try:
             release = ui.busy(self._latest)
         except (sdk.NoRelease, netio.NetworkError) as err:
-            self._say("critical", f"Could not find the SDK release: {err}")
+            self._say("critical", f"Could not find the {self._label} release: {err}")
             return False
         answer = self._ask(
-            f"Download the {self._spec.game_name} SDK {release.tag} ({_mb(release.size)}) from github.com/{self._sdk.repo} "
+            f"Download the {self._spec.game_name} {self._label} {release.tag} ({_mb(release.size)}) from github.com/{self._sdk.repo} "
             "and keep a copy for this plugin to install and check?", ["Download", "Cancel"])
         if answer != "Download":
             return False
@@ -437,7 +469,7 @@ class SdkManager:
             return False
         self.state.update(tag=release.tag)
         self.manifest()
-        self._log(f"downloaded the SDK {release.tag}")
+        self._log(f"downloaded the {self._label} {release.tag}")
         return True
 
     # -- the actions -----------------------------------------------------------------------
@@ -448,7 +480,7 @@ class SdkManager:
         if not changed:
             return True
         answer = self._ask(
-            f"{len(changed)} SDK file(s) in the game folder differ from the release:\n\n{_listing(changed)}\n\n"
+            f"{len(changed)} {self._label} file(s) in the game folder differ from the release:\n\n{_listing(changed)}\n\n"
             "Replace them with the release's versions?", ["Replace them", "Leave them as they are", "Cancel"])
         return None if answer == "Cancel" else answer == "Replace them"
 
@@ -456,12 +488,34 @@ class SdkManager:
         """Set the SDK up (first time), switch it on, or repair it."""
         self._guard("repair" if repair else "set-up", lambda: self._enable(repair))
 
+    def _ensure_loader(self) -> bool:
+        """A plugin loader must be in the game folder for a component that is loaded by one (offer the SDK)."""
+        if self.loader_present:
+            return True
+        if self._loader_setup is None:
+            self._say("warning", f"The {self._label} is loaded by the SDK's plugin loader, which is not in the game's "
+                                 "Binaries folder. Set up the SDK first.")
+            return False
+        answer = self._ask(
+            f"The {self._label} is loaded by the SDK's plugin loader, which is not in the game's Binaries folder yet. "
+            f"Set up the SDK now (it comes with that loader), then the {self._label}?",
+            ["Set up the SDK", "Cancel"])
+        if answer != "Set up the SDK":
+            return False
+        self._loader_setup()
+        if not self.loader_present:
+            self._say("warning", f"The SDK was not set up, so the {self._label} cannot be installed yet.")
+            return False
+        return True
+
     def _enable(self, repair: bool) -> None:
+        if not self._ensure_loader():
+            return
         if not self._ensure_cache():
             return
         manifest = self.manifest()
         if manifest is None:
-            self._say("critical", f"The cached SDK archive cannot be used: {self._manifest_error}.")
+            self._say("critical", f"The cached {self._label} archive cannot be used: {self._manifest_error}.")
             return
         if self._running():
             return
@@ -469,24 +523,29 @@ class SdkManager:
         if overwrite is None:
             return
         self.state.update(enabled=True, setup_declined=False)
-        progress = ui.Progress(self._parent(), TITLE, "Installing the SDK...")
+        progress = ui.Progress(self._parent(), self._title, f"Installing the {self._label}...")
         progress.update(0, 1)
         try:
             result = self.heal(overwrite_real=overwrite)
         finally:
             progress.close()
         self.refresh()
-        self._log(f"SDK {self.state.tag} " + ("repaired" if repair else "enabled") +
-                  f": {len(result.written_mod)} file(s) in '{self._sdk.mod_name}', {len(result.written_real)} in the game folder")
+        self._log(f"{self._label} {self.state.tag} " + ("repaired" if repair else "enabled") +
+                  (f": {len(result.written_mod)} file(s) in '{self._sdk.mod_name}', {len(result.written_real)} in the game folder"
+                   if self.has_mod else f": {len(result.written_real)} file(s) in the game folder"))
         problems = [f"{rel}: {why}" for rel, why in result.failed]
         if self.health is not None and not self.health.complete:
             problems += self.health.issues()
         if problems:
-            self._say("warning", "Some SDK files could not be put in place or were left as they are:\n\n" +
+            self._say("warning", f"Some {self._label} files could not be put in place or were left as they are:\n\n" +
                       _listing(problems))
-        else:
+        elif self.has_mod:
             self._say("information", f"The SDK {self.state.tag} is installed: its mods are in '{self._sdk.mod_name}' "
                                      "and its loader is in the game's Binaries folder.")
+        else:
+            self._say("information", f"The {self._label} {self.state.tag} is installed in the game's Binaries folder. "
+                                     f"Put {self._mods_label} in mods as usual; they are found when the game starts, "
+                                     "and the game needs an internet connection to fetch its hotfixes.")
 
     def disable(self) -> None:
         """Remove the SDK's real files from the game folder so the game runs stock."""
@@ -495,14 +554,15 @@ class SdkManager:
     def _disable(self) -> None:
         manifest = self.manifest()
         if manifest is None:
-            self._say("information", "There is no record of the SDK's files (it was never set up through this "
+            self._say("information", f"There is no record of the {self._label}'s files (it was never set up through this "
                                      "plugin), so there is nothing to remove.")
             return
         count = len(self.real_part(manifest))
-        if self._ask(f"Remove the SDK's {count} files from the game's Binaries folder, so the game runs stock "
+        after = (f"The '{self._sdk.mod_name}' mod stays, but without its loader in the game folder the SDK does not "
+                 "start. " if self.has_mod else f"{self._mods_label[0].upper() + self._mods_label[1:]} stay in their mods but are not loaded. ")
+        if self._ask(f"Remove the {self._label}'s {count} files from the game's Binaries folder, so the game runs stock "
                      "(for matchmaking, for example)?\n\nEach file is checked against the release first; files "
-                     f"you changed are kept. The '{self._sdk.mod_name}' mod stays, but without its loader in the "
-                     "game folder the SDK does not start. You can enable the SDK again at any time.",
+                     f"you changed are kept. {after}You can enable the {self._label} again at any time.",
                      ["Disable", "Cancel"]) != "Disable":
             return
         if self._running():
@@ -510,7 +570,7 @@ class SdkManager:
         self.state.update(enabled=False)
         result = self.heal()
         self.refresh()
-        self._log(f"SDK disabled: {len(result.removed_real)} removed from the game folder, "
+        self._log(f"{self._label} disabled: {len(result.removed_real)} removed from the game folder, "
                   f"{len(result.kept_modified_real)} kept (modified), {len(result.failed)} failed")
         problems = []
         if result.kept_modified_real:
@@ -519,7 +579,7 @@ class SdkManager:
         if result.failed:
             problems.append(f"{len(result.failed)} file(s) could not be removed:\n\n" +
                             _listing([f"{rel}: {why}" for rel, why in result.failed]))
-        summary = f"The SDK is disabled: {len(result.removed_real)} file(s) removed."
+        summary = f"The {self._label} is disabled: {len(result.removed_real)} file(s) removed."
         if problems:
             self._say("warning", summary + "\n\n" + "\n\n".join(problems))
         else:
@@ -532,24 +592,24 @@ class SdkManager:
         try:
             release = ui.busy(self._latest)
         except (sdk.NoRelease, netio.NetworkError) as err:
-            self._log(f"could not check for an SDK update: {err}")
+            self._log(f"could not check for {self._an} update: {err}")
             if manual:
-                self._say("warning", f"Could not check for an SDK update: {err}")
+                self._say("warning", f"Could not check for {self._an} update: {err}")
             return
         self.release = release
         self._on_change()
         if not self.state.configured:
             if manual:
-                self._say("information", f"The latest SDK is {release.tag}. It is not set up yet: use "
-                                         "Tools > Borderlands SDK: Set up.")
+                self._say("information", f"The latest {self._label} is {release.tag}. It is not set up yet: use "
+                                         f"Tools > {self._title}: Set up.")
         elif sdk.is_newer(release.tag, self.state.tag):
             self._offer_update(release, allow_skip=not manual)
         elif manual:
-            self._say("information", f"The SDK is up to date ({self.state.tag}).")
+            self._say("information", f"The {self._label} is up to date ({self.state.tag}).")
 
     def _offer_update(self, release: sdk.Release, allow_skip: bool) -> None:
-        body = (f"A new {self._spec.game_name} SDK is available: {release.tag} (you have {self.state.tag or 'none'}, "
-                f"{_mb(release.size)} to download).\n\nUpdating removes the old SDK's files, checking each against "
+        body = (f"A new {self._spec.game_name} {self._label} is available: {release.tag} (you have {self.state.tag or 'none'}, "
+                f"{_mb(release.size)} to download).\n\nUpdating removes the old {self._label}'s files, checking each against "
                 "its hash, then installs the new release.")
         choices = ["Update", "Skip this version", "Not now"] if allow_skip else ["Update", "Not now"]
         answer = self._ask(body, choices)
@@ -578,19 +638,20 @@ class SdkManager:
                 if purged.failed:
                     self._discard(fresh)
                     self.refresh()
-                    self._say("critical", "The old SDK files could not all be removed, so the update was stopped:\n\n" +
+                    self._say("critical", f"The old {self._label} files could not all be removed, so the update was stopped:\n\n" +
                               _listing([f"{rel}: {why}" for rel, why in purged.failed]) +
-                              "\n\nClose anything using them and use the fix on the SDK notification to repair.")
+                              f"\n\nClose anything using them and use the fix on the {self._label} notification to repair.")
                     return
-                self._log(f"update: removed {len(purged.removed)} old SDK file(s) from the game folder, kept "
+                self._log(f"update: removed {len(purged.removed)} old {self._label} file(s) from the game folder, kept "
                           f"{len(purged.kept_modified)} modified")
-            mod_purged = sdk.purge(old, self.mod_dir, self._hasher)  # the plugin's own mod: old-only files go too
-            self._log(f"update: removed {len(mod_purged.removed)} old file(s) from '{self._sdk.mod_name}'")
+            if self.has_mod:
+                mod_purged = sdk.purge(old, self.mod_dir, self._hasher)  # the plugin's own mod: old-only files go too
+                self._log(f"update: removed {len(mod_purged.removed)} old file(s) from '{self._sdk.mod_name}'")
         os.replace(fresh, self.zip_path)
         self.state.update(tag=release.tag, skipped_tag="")
         manifest = self.manifest()
         if manifest is None:
-            self._say("critical", f"The new SDK archive cannot be used: {self._manifest_error}.")
+            self._say("critical", f"The new {self._label} archive cannot be used: {self._manifest_error}.")
             return
         overwrite = self._overwrite_choice(manifest) if enabled else True
         if overwrite is None:
@@ -598,9 +659,9 @@ class SdkManager:
             return
         self.heal(overwrite_real=overwrite)
         self.refresh()
-        self._log(f"SDK updated to {release.tag}")
-        self._say("information", f"The SDK is now {release.tag}." if enabled else
-                  f"The SDK copy was updated to {release.tag}. It is switched off; enable it from the Tools menu.")
+        self._log(f"{self._label} updated to {release.tag}")
+        self._say("information", f"The {self._label} is now {release.tag}." if enabled else
+                  f"The {self._label} copy was updated to {release.tag}. It is switched off; enable it from the Tools menu.")
 
     # -- startup and installs --------------------------------------------------------------
 
@@ -625,10 +686,10 @@ class SdkManager:
                 self._guard("set-up offer", self._offer_setup)
             else:
                 # nothing is downloaded or restored until the SDK is set up: say so instead of staying silent
-                self._log("SDK support is on but the SDK is not set up, so nothing is installed or restored"
+                self._log(f"SDK support is on but the {self._label} is not set up, so nothing is installed or restored"
                           + (f" ({len(mods)} enabled mod(s) need it; the set-up offer was declined)"
                              if mods and self.state.setup_declined else "")
-                          + ". Use Tools > Borderlands SDK: Set up...")
+                          + f". Use Tools > {self._title}: Set up...")
             return
         if self.state.enabled and self._update_check():
             self._run_async(self._latest, self._startup_release)
@@ -636,18 +697,19 @@ class SdkManager:
     def _offer_setup(self) -> None:
         mods = self.sdk_mods()
         answer = self._ask(
-            f"{len(mods)} enabled mod(s) need the {self._spec.game_name} SDK, which is not set up:\n\n{_listing(mods)}\n\n"
-            f"Download it from GitHub and install it? Its mods go into a mod called '{self._sdk.mod_name}' and its "
-            "loader into the game's Binaries folder.",
-            ["Set up the SDK", "Not now", "Don't ask again"], default=1)
-        if answer == "Set up the SDK":
+            f"{len(mods)} enabled mod(s) need the {self._spec.game_name} {self._label}, which is not set up:\n\n{_listing(mods)}\n\n"
+            f"Download it from GitHub and install it? "
+            + (f"Its mods go into a mod called '{self._sdk.mod_name}' and its loader into the game's Binaries folder."
+               if self.has_mod else "It goes into the game's Binaries folder, next to the SDK's plugin loader."),
+            [f"Set up the {self._label}", "Not now", "Don't ask again"], default=1)
+        if answer == f"Set up the {self._label}":
             self.enable()
         elif answer == "Don't ask again":
             self.state.update(setup_declined=True)
 
     def _startup_release(self, result) -> None:
         if isinstance(result, Exception):
-            self._log(f"could not check for an SDK update: {result}")
+            self._log(f"could not check for {self._an} update: {result}")
             return
         self.release = result
         self._on_change()
@@ -662,22 +724,22 @@ class SdkManager:
         """Warn in the log when an SDK mod arrives and the SDK is not going to load it."""
         if not self.active or mod_name == self._sdk.mod_name:
             return
-        if sdk.mod_has_sdk_mods(mod_path, sdkcontent.SdkModContent.base) and not self.state.enabled:
-            qWarning(f"Borderlands: '{mod_name}' is an SDK mod, but the SDK is "
+        if self._needs(mod_path) and not self.state.enabled:
+            qWarning(f"Borderlands: '{mod_name}' is {self._mod_noun}, but the {self._label} is "
                      f"{'switched off' if self.state.configured else 'not set up'}, so it will not load. "
-                     "Use Tools > Borderlands SDK, or the SDK notification's fix.")
+                     f"Use Tools > {self._title}, or the {self._label} notification's fix.")
 
     def menu_entries(self) -> list[tuple[str, str, object]]:
         """``(label, tooltip, callback)`` for the Tools menu."""
         if not self.active:
             return self.usvfs.menu_entries() if self.usvfs is not None else []
         if self.state.enabled:
-            toggle = ("Borderlands SDK: Disable", "Remove the SDK's loader so the game runs stock", self.disable)
+            toggle = (f"{self._title}: Disable", f"Remove the {self._label}'s files so the game runs stock", self.disable)
         elif self.state.configured:
-            toggle = ("Borderlands SDK: Enable", "Put the SDK's loader back in the game folder", self.enable)
+            toggle = (f"{self._title}: Enable", f"Put the {self._label}'s files back in the game folder", self.enable)
         else:
-            toggle = ("Borderlands SDK: Set up...", "Download the SDK and install it", self.enable)
-        entries = [toggle, ("Borderlands SDK: Check for updates", "Look for a newer SDK release",
+            toggle = (f"{self._title}: Set up...", f"Download the {self._label} and install it", self.enable)
+        entries = [toggle, (f"{self._title}: Check for updates", f"Look for a newer {self._label} release",
                             lambda: self.check_updates(manual=True))]
         if self.usvfs is not None:
             entries += self.usvfs.menu_entries()

@@ -56,7 +56,7 @@ def resolve_target(target: str, pak_subdir: str) -> str:
 
 def move_target(spec: GameSpec, name: str, is_dir: bool, pak_subdir: str) -> str | None:
     """Destination directory for a loose top-level file, or None if it stays put."""
-    if is_dir:
+    if is_dir or is_doc_name(name):  # a shortcut named "Readme.url" is documentation, not a hotfix to download
         return None
     suffix = _suffix(name)
     for rule in spec.move_rules:

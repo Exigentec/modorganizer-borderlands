@@ -90,6 +90,20 @@ class SdkSpec:
     # Files under these folders (game-folder relative, forward slashes) must also be real files in
     # the game folder: the game loads the SDK's loader before the virtual file system is in place.
     real_prefixes: tuple[str, ...] = ("OakGame/Binaries/",)
+    # How the component is named to the user ("SDK", "hotfix loader") and what it loads ("SDK mods").
+    label: str = "SDK"
+    mods_label: str = "SDK mods"
+    # The plugin's per-instance folder for this component's state and cached archive (under plugin_state/borderlands).
+    state_dir: str = "sdk"
+    # A folder (game-relative, ending in "/") the archive's files go under, for archives laid out from their own root.
+    dest: str = ""
+    # When set, the mods that need this component are the ones with files in this game-relative folder, rather
+    # than the ones with SDK mods; and the component is not the SDK itself.
+    needs_dir: str = ""
+    # When set, one of these game-relative files must exist before the component can work (a plugin loader).
+    loader_files: tuple[str, ...] = ()
+    # (release tag, SHA-256 of its asset) for releases GitHub publishes no checksum for.
+    pinned: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -117,6 +131,8 @@ class GameSpec:
     redirects: tuple[Redirect, ...] = ()
     nested_rules: tuple[NestedRule, ...] = ()
     sdk: SdkSpec | None = None
+    # A second component, installed into the same Binaries folder through the SDK's plugin loader.
+    hotfix: SdkSpec | None = None
 
 
 # Settings written by pyunrealsdk mods, and the keybinds the SDK's keybinds package saves: both end up
@@ -206,6 +222,20 @@ BORDERLANDS_PRE_SEQUEL = GameSpec(
     description="Adds support for Borderlands: The Pre-Sequel (Steam).",
 )
 
+# OpenHotfixLoader (a proxyless hotfix injector) reads every file in ohl-mods/ next to its DLL, in Explorer's
+# name order, and merges them into the hotfixes the game fetches at the title screen.  The loader is a plugin of
+# the SDK's plugin loader, so it needs one of those.  v1.6 (2022) is its last release and GitHub gives no
+# checksum for the asset, hence the pinned one.
+HOTFIX_DIR = "OakGame/Binaries/Win64/Plugins/ohl-mods"
+HOTFIX_SUFFIXES = (".bl3hotfix", ".url")
+OPEN_HOTFIX_LOADER = SdkSpec(
+    "apple1417/OpenHotfixLoader", "OpenHotfixLoader.zip",
+    mod_name="", label="hotfix loader", mods_label="hotfix mods", state_dir="hotfix",
+    dest="OakGame/Binaries/Win64/Plugins/", needs_dir=HOTFIX_DIR,
+    loader_files=("OakGame/Binaries/Win64/dsound.dll", "OakGame/Binaries/Win64/d3d11.dll"),
+    pinned=(("v1.6", "4a72b9311208e06c59ad044ff7a85fad9994d3420c04f0c63f001ae22661550b"),),
+)
+
 BORDERLANDS_3 = GameSpec(
     plugin_name="Borderlands 3 Support Plugin",
     game_name="Borderlands 3",
@@ -226,15 +256,18 @@ BORDERLANDS_3 = GameSpec(
         MoveRule(_PAK_SUFFIXES, "OakGame/Content/Paks/{pak_subdir}"),
         # pyunrealsdk mods, as for Borderlands 4 (the Oak mod manager uses the same sdk_mods layout).
         MoveRule((".sdkmod",), "sdk_mods/"),
+        # Hotfix mods (text files read by OpenHotfixLoader); ".url" shortcuts make it download the latest copy.
+        MoveRule(HOTFIX_SUFFIXES, HOTFIX_DIR + "/"),
     ),
     # Unreal convention; not verified against this install (it has no mod paks).
     default_pak_subdir="~mods",
-    description="Adds support for Borderlands 3 (Steam), including pyunrealsdk .sdkmod mods.",
+    description="Adds support for Borderlands 3 (Steam), including pyunrealsdk .sdkmod mods and hotfix mods.",
     redirects=(SDK_MOD_SETTINGS, SDK_KEYBINDS),
     nested_rules=(PAK_NESTED, *SDK_NESTED, TOOL_NESTED),
     # The same SDK family as Borderlands 4's, in its own repository and release asset (the repository also
     # publishes wl-sdk.zip for Wonderlands, which is not a game this plugin manages).
     sdk=SdkSpec("bl-sdk/oak-mod-manager", "bl3-sdk.zip"),
+    hotfix=OPEN_HOTFIX_LOADER,
 )
 
 BORDERLANDS_4 = GameSpec(

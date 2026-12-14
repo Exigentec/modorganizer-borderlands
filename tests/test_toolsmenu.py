@@ -377,7 +377,7 @@ class MenuEdges(Base):
         self.assertEqual(names, frozenset(s.game_name for s in ALL_SPECS))
         self.assertEqual({s.key: s.default for s in self.plugin.settings()},
                          {KEY_SETTING: "", DISMISS_SETTING: False, "sdk_support": True, "sdk_update_check": True,
-                          "tool_support_phaseloot": True})
+                          "hotfix_load_order": False, "tool_support_phaseloot": True})
         self.assertEqual(self.plugin.displayName(), "Borderlands: Choose a tool...")
 
 

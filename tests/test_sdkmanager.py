@@ -1496,11 +1496,12 @@ class ModFlag(Base):
             org = fakes.FakeOrganizer()
             BorderlandsGame(spec).init(org)
             (feature,) = [args[1] for args in org._features.registered if isinstance(args[1], sdkcontent.SdkModContent)]
-            self.assertEqual([c.name for c in feature.getAllContents()], ["SDK mod", "Pak mod"], spec.game_name)
+            expected = ["SDK mod", "Pak mod"] + (["Hotfix mod"] if spec.hotfix else [])
+            self.assertEqual([c.name for c in feature.getAllContents()], expected, spec.game_name)
         org = fakes.FakeOrganizer()
         BorderlandsGame(dataclasses.replace(BORDERLANDS_3, sdk=None)).init(org)        # paks only
         (three,) = [args[1] for args in org._features.registered if isinstance(args[1], sdkcontent.SdkModContent)]
-        self.assertEqual([c.name for c in three.getAllContents()], ["Pak mod"])      # no SDK, so no SDK flag
+        self.assertEqual([c.name for c in three.getAllContents()], ["Pak mod", "Hotfix mod"])   # no SDK, so no SDK flag
         old = fakes.FakeOrganizer()
         BorderlandsGame(BORDERLANDS_2).init(old)                                     # Borderlands 2: no SDK, no paks
         self.assertFalse(any(isinstance(args[1], sdkcontent.SdkModContent) for args in old._features.registered))

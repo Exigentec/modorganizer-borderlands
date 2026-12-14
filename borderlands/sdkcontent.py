@@ -2,8 +2,8 @@
 
 MO2's "Flags" column is fixed, but games can supply "content" icons, shown in the mod list's
 Content column (hidden by default: right-click the column header to show it).  A mod that holds SDK
-mods gets MO2's settings glyph, a mod that holds pak files gets MO2's open "package" box; a mod with
-both (a pak mod that also ships an SDK mod) gets both.
+mods gets MO2's settings glyph, a mod that holds pak files gets MO2's open "package" box, a mod that holds
+hotfix files gets a script glyph; a mod with several kinds gets each.
 """
 
 from __future__ import annotations
@@ -18,10 +18,17 @@ from PyQt6.QtWidgets import QTreeView
 from . import sdk
 
 ICON = ":/MO/gui/settings"  # the glyph of MO2's Settings button
+HOTFIX_ICON = ":/MO/gui/content/script"  # the Content column's "script" glyph: a hotfix is a small text patch
 PAK_ICON = ":/MO/gui/package"  # MO2's open cardboard box (a pak is a package); ":/MO/gui/installer" is the
                                # "install a mod from an archive" button's disc-and-box if you prefer that
 COL_CONTENT = 3             # ModList::COL_CONTENT: Name, Conflicts, Flags, Content, ... (only the fallback)
 CONTENT_TITLE = "content"   # the column's header text (MO2 translates it, so this is tried first, not trusted)
+
+
+def tree_has_files_in(tree, rel_dir: str) -> bool:
+    """Whether an ``IFileTree`` holds a file directly inside the game-relative folder ``rel_dir``."""
+    folder = tree.find(rel_dir.strip("/"))
+    return folder is not None and folder.isDir() and any(not child.isDir() for child in folder)
 
 
 def tree_has_suffix(tree, suffixes) -> bool:
@@ -39,13 +46,15 @@ def tree_has_suffix(tree, suffixes) -> bool:
 class SdkModContent(mobase.ModDataContent):
     SDK_MOD = 1
     PAK_MOD = 2
+    HOTFIX_MOD = 3
     # Names the SDK itself ships under sdk_mods; a mod holding only those is not an "SDK mod".
     base: frozenset[str] = frozenset()
 
-    def __init__(self, sdk: bool = True, pak_suffixes=()):
+    def __init__(self, sdk: bool = True, pak_suffixes=(), hotfix_dir: str = ""):
         super().__init__()
         self._sdk = sdk
         self._pak_suffixes = tuple(pak_suffixes)
+        self._hotfix_dir = hotfix_dir
 
     def getAllContents(self):
         contents = []
@@ -53,6 +62,8 @@ class SdkModContent(mobase.ModDataContent):
             contents.append(mobase.ModDataContent.Content(self.SDK_MOD, "SDK mod", ICON))
         if self._pak_suffixes:
             contents.append(mobase.ModDataContent.Content(self.PAK_MOD, "Pak mod", PAK_ICON))
+        if self._hotfix_dir:
+            contents.append(mobase.ModDataContent.Content(self.HOTFIX_MOD, "Hotfix mod", HOTFIX_ICON))
         return contents
 
     def getContentsFor(self, filetree):
@@ -61,6 +72,8 @@ class SdkModContent(mobase.ModDataContent):
             found.append(self.SDK_MOD)
         if self._pak_suffixes and tree_has_suffix(filetree, self._pak_suffixes):
             found.append(self.PAK_MOD)
+        if self._hotfix_dir and tree_has_files_in(filetree, self._hotfix_dir):
+            found.append(self.HOTFIX_MOD)
         return found
 
 
