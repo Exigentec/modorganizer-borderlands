@@ -15,7 +15,7 @@ Developed and tested against **MO2 2.5.2** (Python 3.12, PyQt6) on Windows 11, S
 | Game | Steam ID | Placement of mod files | SDK / usvfs handling | Status |
 |---|---|---|---|---|
 | Borderlands 4 | 1285190 | `.pak/.utoc/.ucas`, `.sdkmod`, Python packages, `Tools/` | yes | **play-tested** |
-| Borderlands 3 | 397540 | `.pak/.utoc/.ucas` into `~mods` (setting), `.sdkmod`, Python packages, `Tools/` | yes | SDK flows tested against the real release; not play-tested |
+| Borderlands 3 | 397540 | `.pak/.utoc/.ucas` into `~mods` (setting), `.sdkmod`, Python packages, `Tools/` | yes | SDK loads in game through MO2 (mod menu lists SDK mods); wider play-testing pending |
 | Borderlands 2 | 49520 | `.upk`, `Tools/` | no | implemented, unit-tested only |
 | Borderlands The Pre-Sequel | 261640 | `.upk`, `Tools/` | no | implemented, unit-tested only |
 | Borderlands GOTY Enhanced | 729040 | `.upk`, `Tools/` | no | implemented, unit-tested only |
